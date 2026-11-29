@@ -471,7 +471,7 @@ export default function AdminDemandsPage() {
     return sortAsc ? ga.key.localeCompare(gb.key) : gb.key.localeCompare(ga.key);
   });
   
-  const [visibleLimit, setVisibleLimit] = useState(5);
+  const [visibleLimit, setVisibleLimit] = useState(10);
   const visibleDateGroups = dateGroups.slice(0, visibleLimit);
   
   const pktsOf = (d) => (d.status === 'REJECTED' || d.status === 'CANCELLED') ? 0 : Number(d.total_packets || d.total_quantity || d.quantity || 0);

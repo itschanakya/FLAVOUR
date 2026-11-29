@@ -1060,14 +1060,14 @@ export default function Distribution() {
             <thead>
               <tr>
                 <th style="width: 28px; text-align: center;">#</th>
-                <th style="width: 78px; text-align: center;">Demand Ref</th>
+                <th style="width: 84px; text-align: center;">Demand Ref</th>
                 <th>Institution Name & Address</th>
                 <th style="width: 70px; text-align: center;">ETA / Leg</th>
-                <th style="width: 55px; text-align: center;">PIN</th>
-                <th style="width: 65px; text-align: center;">Unit</th>
-                <th style="width: 55px; text-align: center;">Packets</th>
-                <th style="width: 110px;">ANO / Contact</th>
-                <th style="width: 100px; text-align: center;">Receiver Sign & Stamp</th>
+                <th style="width: 52px; text-align: center;">PIN</th>
+                <th style="width: 52px; text-align: center;">Packets</th>
+                <th style="width: 105px;">ANO / Contact</th>
+                <th style="width: 105px; text-align: center;">Additional Instructions</th>
+                <th style="width: 95px; text-align: center;">Receiver Sign & Stamp</th>
               </tr>
             </thead>
             <tbody>
@@ -1082,7 +1082,10 @@ export default function Distribution() {
       return `
                   <tr>
                     <td class="seq-cell">${idx + 1}</td>
-                    <td class="ref-cell">${demandRef}</td>
+                    <td class="ref-cell">
+                      <div>${demandRef}</div>
+                      <div style="font-size: 8.5px; font-weight: 800; color: #333; margin-top: 2px;">${unitBadge}</div>
+                    </td>
                     <td>
                       <div class="inst-title">${(s.institution_name || '').toUpperCase()}</div>
                       ${addr}
@@ -1093,12 +1096,12 @@ export default function Distribution() {
                       <div class="eta-sub">${s.leg_km !== undefined ? `Leg: ${s.leg_km} km` : ''}</div>
                     </td>
                     <td class="pin-cell">${s.pin_code || '—'}</td>
-                    <td class="unit-cell">${unitBadge}</td>
                     <td class="pkts-cell">${pkts}</td>
                     <td class="contact-cell">
                       ${anoName}
                       ${anoPhone}
                     </td>
+                    <td class="notes-cell"></td>
                     <td class="sign-cell">
                       <div class="sign-prompt">Sign & Stamp</div>
                     </td>
@@ -1106,13 +1109,13 @@ export default function Distribution() {
                 `;
     }).join('')}
               <tr class="total-row">
-                <td colspan="6" style="text-align: right; padding-right: 10px; font-weight: 900;">
+                <td colspan="5" style="text-align: right; padding-right: 10px; font-weight: 900;">
                   TOTAL REFRESHMENT LOAD (${stops.length} STOPS):
                 </td>
                 <td class="pkts-cell" style="font-weight: 900; font-size: 13px;">
                   ${totalPackets.toLocaleString('en-IN')}
                 </td>
-                <td colspan="2" style="font-size: 9px; font-weight: 800; padding-left: 8px;">
+                <td colspan="3" style="font-size: 9px; font-weight: 800; padding-left: 8px;">
                   Verified & Dispatched in Full
                 </td>
               </tr>

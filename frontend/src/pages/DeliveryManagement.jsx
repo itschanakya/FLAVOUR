@@ -6,7 +6,7 @@ import {
   Truck, MapPin, ArrowUp, ArrowDown, Navigation, Phone, Calendar, Clock,
   CheckCircle2, AlertTriangle, Users, Package, Search,
   Printer, Plus, RefreshCw, X, ArrowUpRight, ExternalLink,
-  ShieldCheck, Filter, ChevronRight, UserCheck, MessageCircle, ChevronDown,
+  ShieldCheck, Filter, ChevronLeft, ChevronRight, UserCheck, MessageCircle, ChevronDown,
   Building2, Layers, FileCheck, Gauge, LayoutGrid, LayoutList, RotateCcw
 } from 'lucide-react';
 
@@ -21,6 +21,11 @@ export default function DeliveryManagement() {
 
   // Filters
   const [viewMode, setViewMode] = useState('STOPS'); // 'STOPS' | 'FLEET_LOADS'
+  const [selectedDate, setSelectedDate] = useState('ALL');
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
   const [selectedPin, setSelectedPin] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [selectedPartner, setSelectedPartner] = useState('ALL');
@@ -160,6 +165,67 @@ export default function DeliveryManagement() {
     };
   }, [scheduleSync]);
 
+  // Available Dates & Calendar Helpers
+  const dateCountMap = useMemo(() => {
+    const map = {};
+    demands.forEach(d => {
+      const k = (d.demand_date || 'Undated').split('T')[0].split(' ')[0];
+      map[k] = (map[k] || 0) + 1;
+    });
+    return map;
+  }, [demands]);
+
+  const availableDates = useMemo(() => {
+    return Object.keys(dateCountMap)
+      .sort((a, b) => b.localeCompare(a))
+      .map(k => ({ date: k, count: dateCountMap[k] }));
+  }, [dateCountMap]);
+
+  const calendarDays = useMemo(() => {
+    const { year, month } = calendarMonth;
+    const totalDays = new Date(year, month + 1, 0).getDate();
+    const toYMD = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const now = new Date();
+    const todayKey = toYMD(now);
+    const yesterdayKey = toYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+    const tomorrowKey = toYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+
+    const days = [];
+    for (let day = 1; day <= totalDays; day++) {
+      const dd = String(day).padStart(2, '0');
+      const mm = String(month + 1).padStart(2, '0');
+      const key = `${year}-${mm}-${dd}`;
+      let role = 'NORMAL';
+      if (key === yesterdayKey) role = 'YESTERDAY';
+      else if (key === todayKey) role = 'TODAY';
+      else if (key === tomorrowKey) role = 'TOMORROW';
+      const isSunday = new Date(year, month, day).getDay() === 0;
+      days.push({
+        day,
+        label: dd,
+        key,
+        role,
+        isSunday,
+        count: dateCountMap[key] || 0
+      });
+    }
+    return days;
+  }, [calendarMonth, dateCountMap]);
+
+  const calendarMonthLabel = useMemo(() => {
+    return new Date(calendarMonth.year, calendarMonth.month, 1).toLocaleDateString('en-IN', {
+      month: 'long',
+      year: 'numeric'
+    });
+  }, [calendarMonth]);
+
+  const shiftCalendarMonth = (delta) => {
+    setCalendarMonth(prev => {
+      const d = new Date(prev.year, prev.month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+  };
+
   // Available PIN Codes
   const availablePins = useMemo(() => {
     const pins = new Set();
@@ -173,6 +239,12 @@ export default function DeliveryManagement() {
   const filteredDemands = useMemo(() => {
     return demands.filter(d => {
       // 0. (Removed hardcoded today/tomorrow restriction, pagination now handles performance)
+
+      // Date Filter
+      if (selectedDate !== 'ALL') {
+        const dDate = (d.demand_date || 'Undated').split('T')[0].split(' ')[0];
+        if (dDate !== selectedDate) return false;
+      }
 
       // PIN Filter
       if (selectedPin !== 'ALL' && d.pin_code !== selectedPin) return false;
@@ -200,7 +272,7 @@ export default function DeliveryManagement() {
 
       return true;
     });
-  }, [demands, selectedPin, selectedStatus, selectedPartner, searchTerm]);
+  }, [demands, selectedDate, selectedPin, selectedStatus, selectedPartner, searchTerm]);
 
   // Metrics
   const totalPackets = demands.reduce((sum, d) => sum + (Number(d.total_quantity) || 0), 0);
@@ -208,6 +280,7 @@ export default function DeliveryManagement() {
   const outForDeliveryPackets = demands
     .filter(d => d.delivery_status === 'OUT_FOR_DELIVERY')
     .reduce((sum, d) => sum + (Number(d.total_quantity) || 0), 0);
+  const arrivedCount = demands.filter(d => d.delivery_status === 'ARRIVED').length;
   const deliveredCount = demands.filter(d => d.delivery_status === 'DELIVERED').length;
   const deliveredPackets = demands
     .filter(d => d.delivery_status === 'DELIVERED')
@@ -497,7 +570,7 @@ export default function DeliveryManagement() {
     });
   }, [filteredDemands, tableSort]);
 
-  const [visibleLimit, setVisibleLimit] = useState(5);
+  const [visibleLimit, setVisibleLimit] = useState(10);
   const visibleDateGroups = useMemo(() => groupedDateAndUnit.slice(0, visibleLimit), [groupedDateAndUnit, visibleLimit]);
 
   const [expandedDates, setExpandedDates] = useState({});
@@ -510,7 +583,12 @@ export default function DeliveryManagement() {
       
       let hasChanges = false;
       groupedDateAndUnit.forEach(g => {
-        if (updated[g.date] === undefined) {
+        if (selectedDate !== 'ALL' || groupedDateAndUnit.length === 1) {
+          if (updated[g.date] !== true) {
+            updated[g.date] = true;
+            hasChanges = true;
+          }
+        } else if (updated[g.date] === undefined) {
           const ts = parseDateToTimestamp(g.date);
           updated[g.date] = ts >= todayMidnight;
           hasChanges = true;
@@ -519,7 +597,7 @@ export default function DeliveryManagement() {
       
       return hasChanges ? updated : prev;
     });
-  }, [groupedDateAndUnit]);
+  }, [groupedDateAndUnit, selectedDate]);
 
   const toggleDate = (dateKey) => {
     setExpandedDates(prev => ({ ...prev, [dateKey]: !prev[dateKey] }));
@@ -1177,54 +1255,116 @@ _National Cadet Corps - Supply & Logistics Portal_`;
 
   return (
     <div className="w-full space-y-3.5">
-      {/* Smart Executive Header with Action Buttons */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-center relative min-h-[72px]">
-        {/* Title & Badge */}
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <div className="p-2 bg-blue-50 rounded-xl border border-blue-100 shadow-2xs">
-            <Truck className="w-5 h-5 text-blue-600" />
+      {/* Header + Full-Width Date Calendar */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-4 py-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-blue-50 rounded-xl border border-blue-100 shadow-2xs">
+              <Truck className="w-5 h-5 text-blue-600" />
+            </div>
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
+              Delivery & Route Logistics
+            </h1>
           </div>
-          <div className="text-center sm:text-left">
-            <div className="flex flex-col sm:flex-row items-center justify-center sm:justify-start gap-2">
-              <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
-                Delivery & Route Logistics
-              </h1>
-              <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-700 border border-blue-200">
-                Distribution Portal
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-3 text-[10px] font-extrabold text-slate-500">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" /> Yesterday
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Today
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block" /> Tomorrow
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> Sunday
               </span>
             </div>
-            <p className="text-xs text-slate-500 font-medium mt-0.5">
-              Real-time route manifests, driver assignments, and delivery verification
-            </p>
+
+            <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-1.5 py-0.5">
+              <button
+                type="button"
+                onClick={() => shiftCalendarMonth(-1)}
+                className="p-1 rounded-lg hover:bg-white text-slate-600 transition-colors cursor-pointer"
+                title="Previous Month"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-xs font-black text-slate-800 px-1.5 min-w-[110px] text-center">
+                {calendarMonthLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => shiftCalendarMonth(1)}
+                className="p-1 rounded-lg hover:bg-white text-slate-600 transition-colors cursor-pointer"
+                title="Next Month"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSelectedDate('ALL')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black border transition-all cursor-pointer ${
+                selectedDate === 'ALL'
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Dates
+            </button>
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center justify-center gap-2.5 mt-3 sm:mt-0 sm:absolute sm:right-5">
-          <Link
-            to="/documentation"
-            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-extrabold text-xs shadow-xs transition-all flex items-center gap-1.5"
-            title="Go to Documentation Portal for delivered demands"
-          >
-            <FileCheck className="w-4 h-4" />
-            <span>Documentation ↗</span>
-          </Link>
+        {/* Full-Margin 01-31 Date Strip */}
+        <div className="flex flex-wrap items-center gap-1 w-full">
+          {calendarDays.map(d => {
+            const isSelected = selectedDate === d.key;
+            let colorClass = '';
+            if (d.role === 'YESTERDAY') {
+              colorClass = isSelected
+                ? 'bg-amber-600 text-white border-amber-700 ring-2 ring-amber-200 shadow-sm'
+                : 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200';
+            } else if (d.role === 'TODAY') {
+              colorClass = isSelected
+                ? 'bg-emerald-600 text-white border-emerald-700 ring-2 ring-emerald-200 shadow-sm'
+                : `bg-emerald-100 text-emerald-900 ${d.isSunday ? 'border-rose-400 border-2' : 'border-emerald-300'} hover:bg-emerald-200`;
+            } else if (d.role === 'TOMORROW') {
+              colorClass = isSelected
+                ? 'bg-blue-600 text-white border-blue-700 ring-2 ring-blue-200 shadow-sm'
+                : 'bg-blue-100 text-blue-900 border-blue-300 hover:bg-blue-200';
+            } else if (d.isSunday) {
+              colorClass = isSelected
+                ? 'bg-rose-600 text-white border-rose-700 ring-2 ring-rose-200 shadow-sm'
+                : 'bg-rose-100 text-rose-700 border-rose-300 hover:bg-rose-200';
+            } else if (isSelected) {
+              colorClass = 'bg-slate-900 text-white border-slate-900 ring-2 ring-slate-200 shadow-sm';
+            } else if (d.count > 0) {
+              colorClass = 'bg-white text-slate-800 border-slate-200 hover:border-slate-400 hover:bg-slate-50';
+            } else {
+              colorClass = 'bg-slate-50/70 text-slate-400 border-slate-100 hover:bg-slate-100';
+            }
 
-          <button
-            onClick={() => setPartnerModalOpen(true)}
-            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs transition-all flex items-center gap-1.5 shadow-2xs"
-          >
-            <Users className="w-4 h-4 text-slate-600" />
-            Partners ({partners.length})
-          </button>
-
-          <button
-            onClick={() => window.print()}
-            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-xs shadow-xs transition-all flex items-center gap-1.5"
-          >
-            <Printer className="w-4 h-4" />
-            Print Sheet
-          </button>
+            return (
+              <button
+                key={d.key}
+                type="button"
+                onClick={() => setSelectedDate(isSelected ? 'ALL' : d.key)}
+                title={`${formatDDMMYYYY(d.key)} — ${d.count} demand${d.count === 1 ? '' : 's'}`}
+                className={`flex-1 min-w-[28px] h-9 px-1 rounded-lg border text-[11px] font-black transition-all flex flex-col items-center justify-center leading-none cursor-pointer ${colorClass}`}
+              >
+                <span>{d.label}</span>
+                {d.count > 0 && (
+                  <span className={`text-[8px] font-extrabold mt-0.5 ${isSelected ? 'text-white/90' : 'opacity-75'}`}>
+                    {d.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -1469,6 +1609,26 @@ _National Cadet Corps - Supply & Logistics Portal_`;
 
               {/* Right Side Dropdowns */}
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto shrink-0">
+                {/* Date Slicer Dropdown */}
+                <div className="flex items-center gap-1.5 bg-white border border-slate-200 pl-2.5 pr-2 py-2 rounded-[14px] text-xs shadow-sm w-full sm:w-auto">
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span className="font-extrabold text-slate-400 text-[11px]">Date:</span>
+                  </div>
+                  <select
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="bg-transparent font-black text-xs text-slate-800 focus:outline-none cursor-pointer w-full sm:w-auto"
+                  >
+                    <option value="ALL">All Dates ({availableDates.length})</option>
+                    {availableDates.map(item => (
+                      <option key={item.date} value={item.date}>
+                        {formatDDMMYYYY(item.date)} ({item.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {/* PIN Code Slicer Dropdown */}
                 <div className="flex items-center gap-1.5 bg-white border border-slate-200 pl-2.5 pr-2 py-2 rounded-[14px] text-xs shadow-sm w-full sm:w-auto">
                   <div className="flex items-center gap-1 shrink-0">
@@ -1519,14 +1679,16 @@ _National Cadet Corps - Supply & Logistics Portal_`;
                     <option value="ALL">All Demands ({demands.length})</option>
                     <option value="PENDING">Ready for Dispatch ({pendingDispatchCount})</option>
                     <option value="OUT_FOR_DELIVERY">Out for Delivery ({outForDeliveryCount})</option>
+                    <option value="ARRIVED">Arrived ({arrivedCount})</option>
                     <option value="DELIVERED">Delivered ({deliveredCount})</option>
                   </select>
                 </div>
 
                 {/* Reset if active */}
-                {(selectedPin !== 'ALL' || selectedStatus !== 'ALL' || selectedPartner !== 'ALL' || searchTerm) && (
+                {(selectedDate !== 'ALL' || selectedPin !== 'ALL' || selectedStatus !== 'ALL' || selectedPartner !== 'ALL' || searchTerm) && (
                   <button
                     onClick={() => {
+                      setSelectedDate('ALL');
                       setSelectedPin('ALL');
                       setSelectedStatus('ALL');
                       setSelectedPartner('ALL');
@@ -1541,43 +1703,6 @@ _National Cadet Corps - Supply & Logistics Portal_`;
             </div>
           )}
         </div>
-
-        {/* Quick PIN Code Pills for Fast 1-Click Cluster Filtering */}
-        {viewMode === 'STOPS' && availablePins.length > 0 && (
-          <div className="pt-2.5 border-t border-slate-100 flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
-            <span className="text-[11px] font-black uppercase tracking-widest text-slate-400 whitespace-nowrap mr-2">
-              PIN Clusters:
-            </span>
-            <button
-              onClick={() => setSelectedPin('ALL')}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-black transition-all whitespace-nowrap ${
-                selectedPin === 'ALL'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200'
-              }`}
-            >
-              All ({demands.length})
-            </button>
-            {availablePins.map(pin => {
-              const count = demands.filter(d => d.pin_code === pin).length;
-              const pkts = demands.filter(d => d.pin_code === pin).reduce((s, d) => s + (Number(d.total_quantity) || 0), 0);
-              return (
-                <button
-                  key={pin}
-                  onClick={() => setSelectedPin(pin)}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-black transition-all flex items-center gap-1.5 whitespace-nowrap ${
-                    selectedPin === pin
-                      ? 'bg-rose-50 text-rose-800 border-rose-200'
-                      : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-100'
-                  }`}
-                >
-                  <MapPin className={`w-3.5 h-3.5 ${selectedPin === pin ? 'text-rose-600' : 'text-rose-400'}`} />
-                  PIN {pin} ({count} • {pkts} Pkts)
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {viewMode === 'FLEET_LOADS' ? (

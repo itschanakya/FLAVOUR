@@ -162,7 +162,7 @@ router.get('/', authenticateToken, async (req, res) => {
       params.push(term, term, term, term);
     }
 
-    baseQuery += ' ORDER BY d.created_at DESC LIMIT 1000';
+    baseQuery += ' ORDER BY d.demand_date DESC, d.created_at DESC LIMIT 5000';
 
     const demands = await db.all(baseQuery, params);
 

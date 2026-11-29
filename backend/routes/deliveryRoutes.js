@@ -150,7 +150,7 @@ router.get('/demands', authenticateToken, authorizeRoles('ADMIN'), async (req, r
       params.push(partner_id);
     }
 
-    query += ` ORDER BY d.demand_date DESC, d.id DESC LIMIT 1000`;
+    query += ` ORDER BY d.demand_date DESC, d.id DESC LIMIT 5000`;
 
     const demands = await db.all(query, params);
 
