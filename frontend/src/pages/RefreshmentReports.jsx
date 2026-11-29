@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useSSE } from '../context/SSEContext';
 import { Calendar, History, Printer, Search, School, TrendingUp, CheckCircle2, Users, IndianRupee, MapPin, Building2, Save, Filter, Layers, FileText, FileSpreadsheet, RefreshCw, Zap, Sparkles, AlertTriangle, X, Mail, Send, Clock, ShieldAlert, ChevronDown, ChevronRight, ChevronUp, CreditCard, Eye, Upload, Paperclip, Check, ExternalLink, FileCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
@@ -53,6 +54,7 @@ const StatCard = ({ icon, label, value, color, sub }) => (
 
 export default function RefreshmentReports({ defaultTab }) {
   const { user, token } = useAuth();
+  const { events } = useSSE();
   const isUnit = user?.role === 'UNIT';
   
   const [activeTab, setActiveTab] = useState(() => {
@@ -120,6 +122,13 @@ export default function RefreshmentReports({ defaultTab }) {
   useEffect(() => {
     fetchData(true);
   }, [activeTab]);
+
+  // Real-time refresh when demands or invoices are updated (e.g. from Bulk Document Upload)
+  useEffect(() => {
+    if (events?.DEMAND_UPDATED) {
+      fetchData(true);
+    }
+  }, [events?.DEMAND_UPDATED]);
   
   const fetchData = async (isBackground = false) => {
     try {
@@ -387,7 +396,9 @@ export default function RefreshmentReports({ defaultTab }) {
     const isAdmin = user?.role === 'ADMIN';
     const groupBy = 'UNIT';
     const [unitFilter, setUnitFilter] = useState('All');
+    const [monthFilter, setMonthFilter] = useState('All');
     const [fundingFilter, setFundingFilter] = useState('ALL'); // ALL | STATE | CENTRE
+    const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('ALL'); // ALL | WITH_NO | WITH_DATE | BALANCE
     const [searchQuery, setSearchQuery] = useState('');
 
     const [showInvoiceGenerator, setShowInvoiceGenerator] = useState(false);
@@ -456,11 +467,27 @@ export default function RefreshmentReports({ defaultTab }) {
       return Array.from(new Set(demands.map(d => d.unit_name).filter(Boolean))).sort();
     }, [demands]);
 
-    // Active filtered demands (by Unit, Group, Funding Aspect and Search)
-    const filteredDemands = useMemo(() => {
+    // Available distinct months (YYYY-MM) from demand_date
+    const availableMonths = useMemo(() => {
+      const set = new Set();
+      demands.forEach(d => {
+        const raw = d.demand_date || d.invoice_date;
+        if (!raw) return;
+        const ym = String(raw).slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+      });
+      return Array.from(set).sort().reverse();
+    }, [demands]);
+
+    // Base filtered demands (by Unit, Month, Group, Funding Aspect and Search)
+    const baseFilteredDemands = useMemo(() => {
       return demands.filter(d => {
         if (selectedGroup !== 'All' && d.ncc_group !== selectedGroup) return false;
         if (unitFilter !== 'All' && availableUnits.includes(unitFilter) && d.unit_name !== unitFilter) return false;
+        if (monthFilter !== 'All') {
+          const ym = String(d.demand_date || d.invoice_date || '').slice(0, 7);
+          if (ym !== monthFilter) return false;
+        }
         const currentInstType = institutionsMap[d.institution_id]?.institution_type || d.institution_type || 'STATE';
         if (fundingFilter !== 'ALL' && currentInstType !== fundingFilter) return false;
         if (searchQuery.trim()) {
@@ -477,7 +504,37 @@ export default function RefreshmentReports({ defaultTab }) {
         }
         return true;
       });
-    }, [demands, selectedGroup, unitFilter, fundingFilter, searchQuery, invoiceNos, institutionsMap]);
+    }, [demands, selectedGroup, unitFilter, monthFilter, fundingFilter, searchQuery, invoiceNos, institutionsMap, availableUnits]);
+
+    const invoiceStats = useMemo(() => {
+      let withNo = 0;
+      let withDate = 0;
+      let withBoth = 0;
+      baseFilteredDemands.forEach(d => {
+        const no = String((invoiceNos[d.id] !== undefined ? invoiceNos[d.id] : d.invoice_no) || '').trim();
+        const dt = String((invoiceDates[d.id] !== undefined ? invoiceDates[d.id] : d.invoice_date) || '').trim();
+        if (no) withNo++;
+        if (dt) withDate++;
+        if (no && dt) withBoth++;
+      });
+      const total = baseFilteredDemands.length;
+      const balance = Math.max(0, total - withBoth);
+      const pct = total > 0 ? Math.round((withBoth / total) * 100) : 0;
+      return { total, withNo, withDate, withBoth, balance, pct };
+    }, [baseFilteredDemands, invoiceNos, invoiceDates]);
+
+    // Active filtered demands including invoice status pill filter
+    const filteredDemands = useMemo(() => {
+      if (invoiceStatusFilter === 'ALL') return baseFilteredDemands;
+      return baseFilteredDemands.filter(d => {
+        const no = String((invoiceNos[d.id] !== undefined ? invoiceNos[d.id] : d.invoice_no) || '').trim();
+        const dt = String((invoiceDates[d.id] !== undefined ? invoiceDates[d.id] : d.invoice_date) || '').trim();
+        if (invoiceStatusFilter === 'WITH_NO') return Boolean(no);
+        if (invoiceStatusFilter === 'WITH_DATE') return Boolean(dt);
+        if (invoiceStatusFilter === 'BALANCE') return !no || !dt;
+        return true;
+      });
+    }, [baseFilteredDemands, invoiceStatusFilter, invoiceNos, invoiceDates]);
 
     const totalDemandsCount = filteredDemands.length;
     const totalPacketsCount = filteredDemands.reduce((s, d) => s + (Number(d.total_quantity) || 0), 0);
@@ -663,70 +720,6 @@ export default function RefreshmentReports({ defaultTab }) {
       }
     };
 
-    // 1-Click Auto Generate Serials: NEVER repeats invoice numbers across demands or units
-    const handleAutoGenerateInvoices = async () => {
-      let currentPrefix = invoicePrefix.trim() || 'FBI/26-27/';
-      const today = new Date().toISOString().split('T')[0];
-
-      const newNos = { ...invoiceNos };
-      const newDates = { ...invoiceDates };
-      const orderedList = getVisualOrderedDemands();
-      const targetIds = new Set(orderedList.map(i => i.id));
-
-      // 1. Gather all invoice numbers already assigned outside the current list
-      const globallyUsedInvoices = new Set();
-      let maxSerial = parseInt(invoiceStartNo, 10) || 1000;
-
-      demands.forEach(d => {
-        const isTarget = targetIds.has(d.id);
-        const existingVal = (newNos[d.id] !== undefined ? newNos[d.id] : d.invoice_no);
-
-        if (existingVal && String(existingVal).trim()) {
-          const trimmed = String(existingVal).trim();
-          if (!isTarget || !overwriteExisting) {
-            globallyUsedInvoices.add(trimmed.toUpperCase());
-          }
-          const parsed = parseInvoiceString(trimmed, currentPrefix, 0);
-          if (parsed.prefix.toUpperCase() === currentPrefix.toUpperCase() && parsed.num >= maxSerial) {
-            maxSerial = parsed.num + 1;
-          }
-        }
-      });
-
-      let candidateNum = maxSerial;
-
-      orderedList.forEach((d) => {
-        if (d.status === 'REJECTED' || d.status === 'CANCELLED') {
-          newNos[d.id] = 'CANCELLED';
-          newDates[d.id] = '';
-          return;
-        }
-        const existingInv = (newNos[d.id] !== undefined ? newNos[d.id] : d.invoice_no);
-
-        if (!overwriteExisting && existingInv && String(existingInv).trim()) {
-          const trimmed = String(existingInv).trim();
-          newNos[d.id] = trimmed;
-          newDates[d.id] = newDates[d.id] || d.invoice_date || d.demand_date || today;
-          globallyUsedInvoices.add(trimmed.toUpperCase());
-        } else {
-          // Find next strictly available serial number
-          let candidate = `${currentPrefix}${candidateNum}`;
-          while (globallyUsedInvoices.has(candidate.toUpperCase())) {
-            candidateNum++;
-            candidate = `${currentPrefix}${candidateNum}`;
-          }
-          globallyUsedInvoices.add(candidate.toUpperCase());
-          newNos[d.id] = candidate;
-          newDates[d.id] = newDates[d.id] || d.invoice_date || d.demand_date || today;
-          candidateNum++;
-        }
-      });
-
-      setInvoiceNos(newNos);
-      setInvoiceDates(newDates);
-      await handleSaveAllInvoices(newNos, newDates, false, false);
-    };
-
     const handleManualInvoiceChange = (targetDemandId, newInvNo) => {
       const newNos = { ...invoiceNos, [targetDemandId]: newInvNo };
       setInvoiceNos(newNos);
@@ -804,7 +797,7 @@ export default function RefreshmentReports({ defaultTab }) {
       }, 10);
     };
 
-    const isFiltered = unitFilter !== 'All' || fundingFilter !== 'ALL' || searchQuery !== '';
+    const isFiltered = unitFilter !== 'All' || monthFilter !== 'All' || fundingFilter !== 'ALL' || invoiceStatusFilter !== 'ALL' || searchQuery !== '';
 
     return (
       <div className="space-y-6 animate-in fade-in duration-500 w-full">
@@ -826,11 +819,11 @@ export default function RefreshmentReports({ defaultTab }) {
             </div>
             <button
               type="button"
-              onClick={handleAutoGenerateInvoices}
+              onClick={() => handleSaveAllInvoices(invoiceNos, invoiceDates, false, true)}
               disabled={savingInvoices}
               className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-black uppercase text-xs tracking-wider rounded-xl shadow-md transition-all shrink-0 cursor-pointer active:scale-95 disabled:opacity-50"
             >
-              ⚡ Fix & Renumber All Sequentially
+              Save After Fixing
             </button>
           </div>
         )}
@@ -865,50 +858,6 @@ export default function RefreshmentReports({ defaultTab }) {
                 <button onClick={() => setPaperSize('Legal')} className={`px-2 py-1 rounded-md font-bold transition-all ${paperSize === 'Legal' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>Legal</button>
               </div>
 
-              {/* Admin Invoice Controls: Auto-Generate Serials, Invoice Settings, Save Invoices */}
-              {isAdmin && (
-                <>
-                  {/* 1-Click Auto Generate Serials Button */}
-                  <button
-                    type="button"
-                    onClick={handleAutoGenerateInvoices}
-                    disabled={savingInvoices}
-                    className="px-3.5 py-1.5 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black uppercase text-[11px] tracking-wider rounded-xl transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95"
-                    title="Automatically generate sequential invoice numbers for all visible demands and save to database"
-                  >
-                    <Zap size={14} className="fill-current text-slate-950 shrink-0" />
-                    <span className="drop-shadow-xs">Auto-Generate Serials</span>
-                  </button>
-
-                  {/* Invoice Generator Settings Drawer Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setShowInvoiceGenerator(!showInvoiceGenerator)}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 border cursor-pointer ${
-                      showInvoiceGenerator
-                        ? 'bg-slate-900 text-amber-400 border-slate-700 shadow-inner'
-                        : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border-slate-200'
-                    }`}
-                    title="Configure Invoice Prefix, Starting Serial Number, and Overwrite Options"
-                  >
-                    <Sparkles size={14} className={showInvoiceGenerator ? 'text-amber-400' : 'text-amber-500'} />
-                    <span>{showInvoiceGenerator ? 'Close Settings' : 'Invoice Settings'}</span>
-                  </button>
-
-                  {/* Save Invoices Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleSaveAllInvoices(invoiceNos, invoiceDates, false, true)}
-                    disabled={savingInvoices}
-                    className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-400 text-white font-black uppercase text-[11px] tracking-wider rounded-xl transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95"
-                    title="Save all invoice numbers and dates to database"
-                  >
-                    <Save size={15} className="fill-current text-white shrink-0" /> 
-                    <span className="drop-shadow-xs">{savingInvoices ? 'Saving...' : 'Save Invoices'}</span>
-                  </button>
-                </>
-              )}
-
               {/* Export Excel */}
               <button
                 type="button"
@@ -930,84 +879,6 @@ export default function RefreshmentReports({ defaultTab }) {
               </button>
             </div>
           </div>
-
-          {/* Optional Visible Invoice Generator Panel (Admin Only) */}
-          {isAdmin && showInvoiceGenerator && (
-            <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-indigo-950 text-white p-4 rounded-xl shadow-lg border border-blue-800/80 space-y-3 print:hidden animate-in fade-in slide-in-from-top-2 duration-300">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-blue-800/50 pb-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles size={16} className="text-amber-400" />
-                  <h4 className="font-black text-xs uppercase tracking-wide text-white">Monthly Summary Invoice Controls & Auto Generator</h4>
-                </div>
-                <span className="text-[9px] font-black uppercase tracking-wider bg-blue-500/20 text-blue-300 border border-blue-400/30 px-2.5 py-0.5 rounded-full shrink-0">
-                  DEFAULT PLACE OF SUPPLY: DELHI
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <label className="font-bold text-slate-300 uppercase text-[10px] tracking-wider">Series Prefix:</label>
-                    <input
-                      type="text"
-                      value={invoicePrefix}
-                      onChange={(e) => setInvoicePrefix(e.target.value)}
-                      placeholder="FBI/26-27/"
-                      className="bg-slate-950/80 border border-blue-600/60 rounded-lg px-2.5 py-1 text-white font-mono font-bold w-32 focus:outline-none focus:border-amber-400 text-xs shadow-inner"
-                    />
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <label className="font-bold text-slate-300 uppercase text-[10px] tracking-wider">Start Serial:</label>
-                    <input
-                      type="number"
-                      value={invoiceStartNo}
-                      onChange={(e) => setInvoiceStartNo(e.target.value)}
-                      placeholder="1000"
-                      className="bg-slate-950/80 border border-blue-600/60 rounded-lg px-2.5 py-1 text-white font-mono font-bold w-20 focus:outline-none focus:border-amber-400 text-xs shadow-inner"
-                    />
-                  </div>
-
-                  <label className="flex items-center gap-1.5 text-slate-300 text-[10px] font-bold uppercase tracking-wider cursor-pointer select-none border-l border-blue-800/80 pl-3">
-                    <input
-                      type="checkbox"
-                      checked={overwriteExisting}
-                      onChange={(e) => setOverwriteExisting(e.target.checked)}
-                      className="rounded border-blue-600 bg-slate-950 text-amber-500 focus:ring-amber-400 accent-amber-500"
-                    />
-                    <span>Force Overwrite All</span>
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={handleAutoGenerateInvoices}
-                    disabled={savingInvoices}
-                    className="px-3.5 py-1.5 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black uppercase text-[11px] tracking-wider rounded-lg transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Zap size={14} className="fill-current" /> Auto Generate Serials
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleClearAllInvoices}
-                    disabled={savingInvoices}
-                    className="px-3.5 py-1.5 bg-red-500 hover:bg-red-400 text-white font-black uppercase text-[11px] tracking-wider rounded-lg transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <X size={14} className="fill-current text-white" /> Clear All Invoices
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSaveAllInvoices(invoiceNos, invoiceDates, false)}
-                    disabled={savingInvoices}
-                    className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black uppercase text-[11px] tracking-wider rounded-lg transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Save size={14} className="fill-current" /> Save Invoices Now
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
 
           {/* Quick Funding Mode Tabs (Separate documentation modes) */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
@@ -1082,6 +953,21 @@ export default function RefreshmentReports({ defaultTab }) {
               </select>
             </div>
 
+            {/* Monthwise Filter Dropdown */}
+            <div className="w-44 shrink-0">
+              <select
+                value={monthFilter}
+                onChange={(e) => setMonthFilter(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 outline-none focus:border-blue-500 transition-colors shadow-xs cursor-pointer"
+                title="Monthwise Display Filter"
+              >
+                <option value="All">📅 All Months ({availableMonths.length})</option>
+                {availableMonths.map(ym => (
+                  <option key={ym} value={ym}>{formatMonthLabel(ym)}</option>
+                ))}
+              </select>
+            </div>
+
             {/* Funding Aspect Dropdown */}
             <div className="w-40 shrink-0">
               <select
@@ -1114,6 +1000,9 @@ export default function RefreshmentReports({ defaultTab }) {
                 type="button"
                 onClick={() => {
                   setUnitFilter('All');
+                  setMonthFilter('All');
+                  setFundingFilter('ALL');
+                  setInvoiceStatusFilter('ALL');
                   setSearchQuery('');
                 }}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all shrink-0 cursor-pointer border border-slate-200"
@@ -1121,6 +1010,67 @@ export default function RefreshmentReports({ defaultTab }) {
                 Clear
               </button>
             )}
+          </div>
+
+          {/* Compact Invoice & Date Status Summary Filter Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setInvoiceStatusFilter('ALL')}
+                className={`px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
+                  invoiceStatusFilter === 'ALL'
+                    ? 'bg-slate-800 border-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Total Demands: <span className="font-mono font-black">{invoiceStats.total}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceStatusFilter(prev => prev === 'WITH_NO' ? 'ALL' : 'WITH_NO')}
+                className={`px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
+                  invoiceStatusFilter === 'WITH_NO'
+                    ? 'bg-indigo-600 border-indigo-700 text-white shadow-xs'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                Invoices Added: <span className="font-mono font-black">{invoiceStats.withNo}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceStatusFilter(prev => prev === 'WITH_DATE' ? 'ALL' : 'WITH_DATE')}
+                className={`px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
+                  invoiceStatusFilter === 'WITH_DATE'
+                    ? 'bg-teal-600 border-teal-700 text-white shadow-xs'
+                    : 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                }`}
+              >
+                Dates Added: <span className="font-mono font-black">{invoiceStats.withDate}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceStatusFilter(prev => prev === 'BALANCE' ? 'ALL' : 'BALANCE')}
+                className={`px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
+                  invoiceStatusFilter === 'BALANCE'
+                    ? 'bg-amber-600 border-amber-700 text-white shadow-xs'
+                    : invoiceStats.balance > 0
+                      ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                Balance: <span className="font-mono font-black">{invoiceStats.balance}</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-2 min-w-[140px]">
+              <div className="w-24 bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                <div
+                  className="bg-emerald-500 h-1.5 rounded-full transition-all duration-300"
+                  style={{ width: `${invoiceStats.pct}%` }}
+                />
+              </div>
+              <span className="font-mono font-black text-slate-600 text-[10px]">{invoiceStats.pct}%</span>
+            </div>
           </div>
         </div>
 
@@ -1271,7 +1221,7 @@ export default function RefreshmentReports({ defaultTab }) {
                             {isAdmin && (
                               <>
                                 {/* INVOICE DATE INPUT (DD/MM/YYYY) */}
-                                <td className="px-2 py-2 text-center border border-slate-200 print:border-black min-w-[130px]">
+                                <td className={`px-2 py-2 text-center border print:border-black min-w-[130px] ${row.invoice_url && invDate ? 'bg-emerald-50/40 border-emerald-200' : 'border-slate-200'}`}>
                                   <span className="hidden print:inline font-mono font-medium text-xs text-black">
                                     {formatDDMMYYYY(invDate)}
                                   </span>
@@ -1287,8 +1237,15 @@ export default function RefreshmentReports({ defaultTab }) {
                                 {/* INVOICE NO INPUT */}
                                 {(() => {
                                   const isDuplicate = Boolean(invNo && duplicateInvoices.has(String(invNo).trim().toUpperCase()));
+                                  const fromBillDoc = Boolean(row.invoice_url && invNo && !isDuplicate);
                                   return (
-                                    <td className={`px-2 py-2 text-center border ${isDuplicate ? 'bg-red-50/80 border-red-500' : 'border-slate-200'} print:border-black`}>
+                                    <td className={`px-2 py-2 text-center border ${
+                                      isDuplicate
+                                        ? 'bg-red-50/80 border-red-500'
+                                        : fromBillDoc
+                                          ? 'bg-emerald-50/50 border-emerald-200'
+                                          : 'border-slate-200'
+                                    } print:border-black`}>
                                       <span className="hidden print:inline font-mono font-bold text-xs text-black">
                                         {invNo || '-'}
                                       </span>
@@ -1300,9 +1257,16 @@ export default function RefreshmentReports({ defaultTab }) {
                                         className={`w-full border rounded-lg px-2 py-1 text-xs font-mono font-bold text-center outline-none print:hidden ${
                                           isDuplicate
                                             ? 'bg-red-100 border-red-500 text-red-700 focus:ring-2 focus:ring-red-400'
-                                            : 'bg-slate-50 border-slate-200 text-blue-700 focus:border-blue-500'
+                                            : fromBillDoc
+                                              ? 'bg-gradient-to-r from-emerald-50 to-teal-50 border-emerald-300 text-emerald-800 focus:border-emerald-500'
+                                              : 'bg-slate-50 border-slate-200 text-blue-700 focus:border-blue-500'
                                         }`}
                                       />
+                                      {fromBillDoc && (
+                                        <span className="inline-block text-[9px] font-black text-emerald-700 bg-emerald-100/80 border border-emerald-200 px-1.5 py-0.2 rounded mt-0.5 print:hidden">
+                                          ✓ Bill Linked
+                                        </span>
+                                      )}
                                       {isDuplicate && (
                                         <span className="text-[9px] font-black text-red-600 block mt-0.5 print:hidden animate-pulse">
                                           ⚠️ Duplicate!

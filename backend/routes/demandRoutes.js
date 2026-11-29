@@ -1107,9 +1107,17 @@ router.post('/bulk-upload-docs', authenticateToken, authorizeRoles('ADMIN'), upl
       const fileUrl = getFileUrl(file, 'receipts');
       let receiptUrl = demand.delivery_receipt_url;
       let invoiceUrl = demand.invoice_url;
+      let nextInvoiceNo = demand.invoice_no || null;
+      let nextInvoiceDate = demand.invoice_date || null;
 
       if (docType === 'INVOICE') {
         invoiceUrl = fileUrl;
+        if (mapping.invoice_no && String(mapping.invoice_no).trim()) {
+          nextInvoiceNo = String(mapping.invoice_no).trim();
+        }
+        if (mapping.invoice_date && /^\d{4}-\d{2}-\d{2}$/.test(String(mapping.invoice_date).trim())) {
+          nextInvoiceDate = String(mapping.invoice_date).trim();
+        }
       } else {
         receiptUrl = fileUrl;
       }
@@ -1121,11 +1129,13 @@ router.post('/bulk-upload-docs', authenticateToken, authorizeRoles('ADMIN'), upl
         `UPDATE demands 
          SET delivery_receipt_url = ?, 
              invoice_url = ?, 
+             invoice_no = ?,
+             invoice_date = ?,
              status = ?, 
              fulfilled_by = CASE WHEN ? = 'FULFILLED' THEN ? ELSE fulfilled_by END,
              fulfilled_at = CASE WHEN ? = 'FULFILLED' THEN ? ELSE fulfilled_at END
          WHERE id = ?`,
-        [receiptUrl, invoiceUrl, newStatus, newStatus, req.user.id, newStatus, now, demandId]
+        [receiptUrl, invoiceUrl, nextInvoiceNo, nextInvoiceDate, newStatus, newStatus, req.user.id, newStatus, now, demandId]
       );
 
       // Activity log
@@ -1185,6 +1195,8 @@ router.post('/:id/fulfill', authenticateToken, authorizeRoles('ADMIN'), uploadRe
 
     let receiptUrl = demand.delivery_receipt_url;
     let invoiceUrl = demand.invoice_url;
+    let nextInvoiceNo = demand.invoice_no || null;
+    let nextInvoiceDate = demand.invoice_date || null;
 
     if (req.files) {
       if (req.files.receipt && req.files.receipt.length > 0) {
@@ -1192,6 +1204,12 @@ router.post('/:id/fulfill', authenticateToken, authorizeRoles('ADMIN'), uploadRe
       }
       if (req.files.invoice && req.files.invoice.length > 0) {
         invoiceUrl = getFileUrl(req.files.invoice[0], 'receipts');
+        if (req.body.invoice_no && String(req.body.invoice_no).trim()) {
+          nextInvoiceNo = String(req.body.invoice_no).trim();
+        }
+        if (req.body.invoice_date && /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.invoice_date).trim())) {
+          nextInvoiceDate = String(req.body.invoice_date).trim();
+        }
       }
     }
 
@@ -1209,9 +1227,11 @@ router.post('/:id/fulfill', authenticateToken, authorizeRoles('ADMIN'), uploadRe
            fulfilled_by = CASE WHEN ? = 'FULFILLED' THEN ? ELSE fulfilled_by END, 
            fulfilled_at = CASE WHEN ? = 'FULFILLED' THEN ? ELSE fulfilled_at END, 
            delivery_receipt_url = ?, 
-           invoice_url = ? 
+           invoice_url = ?,
+           invoice_no = ?,
+           invoice_date = ?
        WHERE id = ?`,
-      [newStatus, newStatus, req.user.id, newStatus, now, receiptUrl, invoiceUrl, demandId]
+      [newStatus, newStatus, req.user.id, newStatus, now, receiptUrl, invoiceUrl, nextInvoiceNo, nextInvoiceDate, demandId]
     );
 
     // Timeline Activity Log

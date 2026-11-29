@@ -1025,7 +1025,15 @@ export default function DocumentationPage() {
     try {
       const formData = new FormData();
       if (receiptFile) formData.append('receipt', receiptFile);
-      if (invoiceFile) formData.append('invoice', invoiceFile);
+      if (invoiceFile) {
+        formData.append('invoice', invoiceFile);
+        const isInvoicePdf = invoiceFile.type === 'application/pdf' || invoiceFile.name.toLowerCase().endsWith('.pdf');
+        if (isInvoicePdf) {
+          const pdfInfo = await extractDemandFromPdf(invoiceFile);
+          if (pdfInfo.invoiceNo) formData.append('invoice_no', pdfInfo.invoiceNo);
+          if (pdfInfo.invoiceDate) formData.append('invoice_date', pdfInfo.invoiceDate);
+        }
+      }
 
       const res = await fetch(`/api/demands/${selectedDemandForSummary.id}/fulfill`, {
         method: 'POST',
@@ -1131,12 +1139,15 @@ export default function DocumentationPage() {
       if (exact) return exact;
     }
     if (key.num) {
-      const candidates = demands.filter(d => {
+      const byDemandNum = demands.filter(d => {
         const m = (d.demand_number || '').match(/(\d+)$/);
-        const dNum = m ? parseInt(m[1], 10) : d.id;
-        return dNum === key.num || d.id === key.num;
+        return m ? parseInt(m[1], 10) === key.num : false;
       });
-      if (candidates.length === 1) return candidates[0];
+      if (byDemandNum.length === 1) return byDemandNum[0];
+      if (byDemandNum.length === 0) {
+        const byId = demands.filter(d => d.id === key.num);
+        if (byId.length === 1) return byId[0];
+      }
     }
     return null;
   }, [demands]);
@@ -1170,6 +1181,7 @@ export default function DocumentationPage() {
           let matchedDemand = null;
           let matchSource = null;
           let invoiceNo = '';
+          let invoiceDate = '';
           let pdfDemandNum = null;
           let pdfOtherRef = '';
 
@@ -1177,6 +1189,7 @@ export default function DocumentationPage() {
             // For PDFs: match strictly by "Other References" inside the PDF (never by filename)
             const pdfInfo = await extractDemandFromPdf(file);
             invoiceNo = pdfInfo.invoiceNo || '';
+            invoiceDate = pdfInfo.invoiceDate || '';
             pdfDemandNum = pdfInfo.demandNum;
             pdfOtherRef = pdfInfo.demandFull || (pdfInfo.demandNum !== null ? String(pdfInfo.demandNum) : '');
             if (pdfInfo.demandFull || pdfInfo.demandNum !== null) {
@@ -1202,12 +1215,14 @@ export default function DocumentationPage() {
             size: (file.size / 1024).toFixed(1) + ' KB',
             isPdf,
             invoiceNo,
+            invoiceDate,
             pdfDemandNum,
             pdfOtherRef,
             refMatchStatus: getDemandRefStatus(pdfDemandNum, matchedDemand, isPdf),
             matchSource,
             matchedDemandId: matchedDemand ? matchedDemand.id : '',
             matchedDemandNumber: matchedDemand ? matchedDemand.demand_number : '',
+            matchedUnit: matchedDemand ? (matchedDemand.unit_name || '') : '',
             matchedInstitution: matchedDemand ? matchedDemand.institution_name : '',
             matchedPin: matchedDemand ? matchedDemand.pin_code : '',
             isMatched: Boolean(matchedDemand)
@@ -1232,6 +1247,7 @@ export default function DocumentationPage() {
         ...f,
         matchedDemandId: selected ? selected.id : '',
         matchedDemandNumber: selected ? selected.demand_number : '',
+        matchedUnit: selected ? (selected.unit_name || '') : '',
         matchedInstitution: selected ? selected.institution_name : '',
         matchedPin: selected ? selected.pin_code : '',
         refMatchStatus: getDemandRefStatus(f.pdfDemandNum, selected || null, f.isPdf),
@@ -1281,8 +1297,12 @@ export default function DocumentationPage() {
             );
             const baseName = `${pdfItems[0].matchedDemandNumber || pdfItems[0].matchedDemandId}.pdf`;
             const mergedFile = await mergePdfFiles(pdfItems.map(i => i.file), baseName);
+            const firstInvNo = pdfItems.find(i => i.invoiceNo)?.invoiceNo || '';
+            const firstInvDate = pdfItems.find(i => i.invoiceDate)?.invoiceDate || '';
             mergedList.push({
               ...pdfItems[0],
+              invoiceNo: firstInvNo,
+              invoiceDate: firstInvDate,
               file: mergedFile,
               name: baseName
             });
@@ -1310,7 +1330,11 @@ export default function DocumentationPage() {
           mappings.push({
             originalname: item.file.name,
             demand_id: item.matchedDemandId,
-            doc_type: bulkDocType
+            doc_type: bulkDocType,
+            ...(bulkDocType === 'INVOICE' ? {
+              invoice_no: item.invoiceNo || null,
+              invoice_date: item.invoiceDate || null
+            } : {})
           });
         });
 
@@ -1335,19 +1359,54 @@ export default function DocumentationPage() {
         setBulkProgress({ current: Math.min(i + chunk.length, filesToUpload.length), total: filesToUpload.length });
       }
 
+      // Ensure invoice_no and invoice_date are saved via /api/demands/bulk-invoice as well
+      if (bulkDocType === 'INVOICE') {
+        const invoicePayload = filesToUpload
+          .filter(f => f.matchedDemandId && (f.invoiceNo || f.invoiceDate))
+          .map(f => ({
+            id: f.matchedDemandId,
+            invoice_no: f.invoiceNo || null,
+            invoice_date: f.invoiceDate || null
+          }));
+        if (invoicePayload.length > 0) {
+          try {
+            await fetch('/api/demands/bulk-invoice', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`
+              },
+              body: JSON.stringify({ invoices: invoicePayload })
+            });
+          } catch (syncErr) {
+            console.warn('bulk-invoice fallback sync warning:', syncErr);
+          }
+        }
+      }
+
       setBulkResultSummary({
         success: true,
         updated: totalUpdated,
-        failed: failedCount
+        failed: failedCount,
+        docType: bulkDocType,
+        items: filesToUpload.map(f => ({
+          demand_id: f.matchedDemandId,
+          demand_number: f.matchedDemandNumber,
+          institution_name: f.matchedInstitution,
+          invoice_no: f.invoiceNo || '',
+          invoice_date: f.invoiceDate || ''
+        }))
       });
+      setBulkUploading(false);
 
       fetchDeliveredDemands();
-      setTimeout(() => {
-        setBulkModalOpen(false);
-        setBulkFiles([]);
-        setBulkUploading(false);
-        setBulkResultSummary(null);
-      }, 2000);
+      if (bulkDocType !== 'INVOICE') {
+        setTimeout(() => {
+          setBulkModalOpen(false);
+          setBulkFiles([]);
+          setBulkResultSummary(null);
+        }, 2000);
+      }
     } catch (err) {
       alert('Bulk upload error: ' + err.message);
       setBulkUploading(false);
@@ -2513,11 +2572,63 @@ export default function DocumentationPage() {
                 </div>
               )}
 
-              {/* Success Result Toast */}
+              {/* Success Result & Monthly Summary Sync Box */}
               {bulkResultSummary && (
-                <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-2xl text-xs font-bold flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Successfully uploaded and linked {bulkResultSummary.updated} documents! Updating records...</span>
+                <div className="p-4 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 text-emerald-900 rounded-2xl text-xs space-y-3 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        Successfully uploaded and linked {bulkResultSummary.updated} document(s)!
+                        {bulkResultSummary.failed > 0 ? ` (${bulkResultSummary.failed} failed)` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {bulkResultSummary.docType === 'INVOICE' && (
+                        <span className="px-2.5 py-1 rounded-xl font-black text-[10px] uppercase tracking-wider bg-emerald-600 text-white">
+                          Saved to Monthly Summary ✓
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkModalOpen(false);
+                          setBulkFiles([]);
+                          setBulkResultSummary(null);
+                        }}
+                        className="px-3 py-1.5 rounded-xl font-bold text-[11px] bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 cursor-pointer"
+                      >
+                        Done & Close
+                      </button>
+                    </div>
+                  </div>
+
+                  {bulkResultSummary.docType === 'INVOICE' && Array.isArray(bulkResultSummary.items) && bulkResultSummary.items.length > 0 && (
+                    <div className="bg-white/90 border border-emerald-200/80 rounded-xl overflow-hidden max-h-36 overflow-y-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-emerald-100/60 text-emerald-900 font-black uppercase text-[9px] sticky top-0">
+                          <tr>
+                            <th className="px-3 py-1.5">Demand Ref</th>
+                            <th className="px-3 py-1.5">Invoice No</th>
+                            <th className="px-3 py-1.5">Invoice Date</th>
+                            <th className="px-3 py-1.5">Institution</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-emerald-100">
+                          {bulkResultSummary.items.map((it, i) => (
+                            <tr key={`${it.demand_id}-${i}`}>
+                              <td className="px-3 py-1.5 font-mono font-bold text-blue-700">{it.demand_number || `#${it.demand_id}`}</td>
+                              <td className="px-3 py-1.5 font-mono font-bold text-indigo-700">{it.invoice_no || '-'}</td>
+                              <td className="px-3 py-1.5 font-mono font-bold text-teal-700">
+                                {it.invoice_date ? it.invoice_date.split('-').reverse().join('/') : '-'}
+                              </td>
+                              <td className="px-3 py-1.5 text-slate-700 truncate max-w-[200px]">{it.institution_name || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2528,94 +2639,131 @@ export default function DocumentationPage() {
                     <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase font-black sticky top-0 border-b border-slate-200 z-10">
                       <tr>
                         <th className="p-3">File Name</th>
-                        <th className="p-3">PDF Other Ref</th>
-                        <th className="p-3">Matched Demand</th>
-                        <th className="p-3">School / Institution Name</th>
+                        <th className="p-3">Demand &amp; Other Ref</th>
+                        <th className="p-3">Invoice Date</th>
+                        <th className="p-3">Invoice No</th>
+                        <th className="p-3">Unit &amp; Institution</th>
                         <th className="p-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {bulkFiles.map((item) => (
                         <tr key={item.id} className="hover:bg-slate-50/80 transition-colors align-top">
-                          <td className="p-3 max-w-[200px]">
+                          <td className="p-3 max-w-[170px]">
                             <div className="font-bold text-slate-900 break-words" title={item.name}>
                               {item.name}
                             </div>
                             <span className="text-[10px] text-slate-400 font-mono">{item.size}</span>
                           </td>
-                          <td className="p-3 whitespace-nowrap">
-                            {item.isPdf ? (
-                              <div className="flex flex-col items-start gap-1">
-                                <span className="font-mono font-bold text-slate-800">
-                                  {item.pdfOtherRef ? `Ref: ${item.pdfOtherRef}` : 'No Ref Found'}
-                                </span>
-                                {item.invoiceNo && (
-                                  <span className="text-[10px] text-slate-500 font-mono">
-                                    {item.invoiceNo}
-                                  </span>
-                                )}
-                                {item.refMatchStatus === 'MATCH' && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                    ✓ Matches
-                                  </span>
-                                )}
-                                {item.refMatchStatus === 'MISMATCH' && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200 whitespace-normal">
-                                    ⚠ Mismatch: {item.matchedDemandNumber || `#${item.matchedDemandId}`} ≠ PDF Ref {item.pdfOtherRef}
-                                  </span>
-                                )}
-                                {item.refMatchStatus === 'NOT_IN_LIST' && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-200">
-                                    ⚠ Not in Delivered List
-                                  </span>
-                                )}
-                                {item.refMatchStatus === 'NO_REF' && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                                    Not in PDF
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-400 italic">Image file</span>
-                            )}
-                          </td>
+                          {/* Co-located Demand Ref & PDF Other Ref */}
                           <td className="p-3">
-                            {item.isMatched ? (
-                              <div className="flex flex-col items-start gap-0.5">
-                                <span className="font-mono font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                                  {item.matchedDemandNumber}
-                                </span>
-                                <span className="text-[10px] font-bold text-slate-500">
-                                  {item.matchSource === 'pdf-ocr'
-                                    ? 'Via PDF OCR'
-                                    : item.matchSource === 'pdf-ref'
-                                      ? 'Via PDF Ref'
-                                      : 'Via Filename'}
-                                </span>
-                              </div>
+                            <div className="flex flex-col items-start gap-1">
+                              {item.isMatched ? (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                                    {item.matchedDemandNumber}
+                                  </span>
+                                  {item.refMatchStatus === 'MATCH' && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                      ✓ Matches
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <select
+                                  value={item.matchedDemandId || ''}
+                                  onChange={(e) => handleUpdateFileDemand(item.id, e.target.value)}
+                                  className="p-1.5 bg-amber-50 border border-amber-300 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500 max-w-[200px]"
+                                >
+                                  <option value="">Select Demand...</option>
+                                  {demands.map(d => (
+                                    <option key={d.id} value={d.id}>
+                                      {d.demand_number} ({d.institution_name})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+
+                              {item.isPdf ? (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[11px] font-mono font-bold text-slate-600">
+                                    {item.pdfOtherRef ? `Other Ref: ${item.pdfOtherRef}` : 'No Ref Found'}
+                                  </span>
+                                  {item.isMatched && item.matchSource && (
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      ({item.matchSource === 'pdf-ocr' ? 'OCR' : item.matchSource === 'pdf-ref' ? 'PDF' : 'Filename'})
+                                    </span>
+                                  )}
+                                  {item.refMatchStatus === 'MISMATCH' && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200 whitespace-normal">
+                                      ⚠ Mismatch: {item.matchedDemandNumber || `#${item.matchedDemandId}`} ≠ {item.pdfOtherRef}
+                                    </span>
+                                  )}
+                                  {item.refMatchStatus === 'NOT_IN_LIST' && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-200">
+                                      ⚠ Not in Delivered List
+                                    </span>
+                                  )}
+                                  {item.refMatchStatus === 'NO_REF' && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                      Not in PDF
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 italic">Image file</span>
+                              )}
+                            </div>
+                          </td>
+                          {/* Dedicated Invoice Date Column */}
+                          <td className="p-3 whitespace-nowrap">
+                            {item.invoiceDate ? (
+                              <span className="text-[11px] font-mono font-black text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
+                                {item.invoiceDate.split('-').reverse().join('/')}
+                              </span>
                             ) : (
-                              <select
-                                value={item.matchedDemandId || ''}
-                                onChange={(e) => handleUpdateFileDemand(item.id, e.target.value)}
-                                className="p-1.5 bg-amber-50 border border-amber-300 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500 max-w-[220px]"
-                              >
-                                <option value="">Select Demand...</option>
-                                {demands.map(d => (
-                                  <option key={d.id} value={d.id}>
-                                    {d.demand_number} ({d.institution_name})
-                                  </option>
-                                ))}
-                              </select>
+                              <span className="text-slate-400 text-[11px]">-</span>
                             )}
                           </td>
-                          <td className="p-3 min-w-[240px]">
+                          {/* Dedicated Invoice No Column */}
+                          <td className="p-3 whitespace-nowrap">
+                            {item.invoiceNo ? (
+                              <span className="text-[11px] font-mono font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                                {item.invoiceNo}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">-</span>
+                            )}
+                          </td>
+                          {/* Co-located Unit & Institution */}
+                          <td className="p-3 min-w-[220px]">
                             {item.matchedInstitution ? (
-                              <div>
-                                <div className="font-bold text-slate-800 whitespace-normal break-words leading-snug">
-                                  {item.matchedInstitution}
-                                </div>
-                                {item.matchedPin && <span className="text-[10px] text-slate-500">PIN {item.matchedPin}</span>}
-                              </div>
+                              (() => {
+                                const matchedObj = demands.find(d => String(d.id) === String(item.matchedDemandId));
+                                const unitCode = matchedObj?.unit_code || '';
+                                const unitName = item.matchedUnit || matchedObj?.unit_name || '';
+                                return (
+                                  <div className="space-y-1">
+                                    {(unitCode || unitName) && (
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        {unitCode && (
+                                          <span className="text-[10px] font-mono font-black text-indigo-800 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded uppercase">
+                                            {unitCode}
+                                          </span>
+                                        )}
+                                        {unitName && (
+                                          <span className="text-[10px] font-bold text-slate-600 uppercase">
+                                            {unitName}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                    <div className="font-bold text-slate-800 whitespace-normal break-words leading-snug">
+                                      {item.matchedInstitution}
+                                    </div>
+                                  </div>
+                                );
+                              })()
                             ) : (
                               <span className="text-amber-600 font-semibold italic text-[11px]">Unmatched</span>
                             )}
@@ -2643,29 +2791,47 @@ export default function DocumentationPage() {
             {/* Modal Footer */}
             <div className="p-4 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between gap-3">
               <div className="text-xs text-slate-500 font-medium">
-                {bulkFiles.filter(f => f.matchedDemandId).length} of {bulkFiles.length} ready to upload
+                {bulkResultSummary
+                  ? `${bulkResultSummary.updated} document(s) uploaded & saved`
+                  : `${bulkFiles.filter(f => f.matchedDemandId).length} of ${bulkFiles.length} ready to upload`}
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={bulkUploading}
-                  onClick={() => setBulkModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-extrabold text-xs transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={bulkUploading || bulkFiles.filter(f => f.matchedDemandId).length === 0}
-                  onClick={handleExecuteBulkUpload}
-                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs shadow-md shadow-blue-500/20 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
-                >
-                  {bulkUploading ? (
-                    <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Uploading...</>
-                  ) : (
-                    <><Upload className="w-3.5 h-3.5" /> Confirm & Upload ({bulkFiles.filter(f => f.matchedDemandId).length})</>
-                  )}
-                </button>
+                {bulkResultSummary ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkModalOpen(false);
+                      setBulkFiles([]);
+                      setBulkResultSummary(null);
+                    }}
+                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs shadow-md transition-all cursor-pointer active:scale-95"
+                  >
+                    Done &amp; Close
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={bulkUploading}
+                      onClick={() => setBulkModalOpen(false)}
+                      className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-extrabold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkUploading || bulkFiles.filter(f => f.matchedDemandId).length === 0}
+                      onClick={handleExecuteBulkUpload}
+                      className="px-5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs shadow-md shadow-blue-500/20 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95"
+                    >
+                      {bulkUploading ? (
+                        <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Uploading...</>
+                      ) : (
+                        <><Upload className="w-3.5 h-3.5" /> Confirm & Upload ({bulkFiles.filter(f => f.matchedDemandId).length})</>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>
