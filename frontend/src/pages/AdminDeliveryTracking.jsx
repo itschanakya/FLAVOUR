@@ -16,6 +16,7 @@ import {
   Phone
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { DEFAULT_WAREHOUSE, parseLatLng, solveNearestFirstClient } from '../utils/routeOptimizer';
 
 const formatDMY = (dateStr) => {
   if (!dateStr) return '-';
@@ -36,9 +37,9 @@ function AdminDeliveryTracking() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
-  // Date state - defaults to today or auto-selected active route date
+  // Date state - defaults to today
   const todayStr = new Date().toISOString().split('T')[0];
-  const [selectedDate, setSelectedDate] = useState('2026-09-23');
+  const [selectedDate, setSelectedDate] = useState(todayStr);
 
   // Fetch Drivers
   useEffect(() => {
@@ -136,9 +137,21 @@ function AdminDeliveryTracking() {
     currentKm = startKm;
   }
 
+  const estimatedRouteKm = React.useMemo(() => {
+    if (!demands || demands.length === 0) return 0;
+    const geoStops = [];
+    for (const d of demands) {
+      const pt = parseLatLng(d.google_location);
+      if (pt) geoStops.push({ ...d, lat: pt.lat, lng: pt.lng });
+    }
+    if (geoStops.length === 0) return 0;
+    const tour = solveNearestFirstClient(geoStops, DEFAULT_WAREHOUSE);
+    return Math.round((tour.totalKm || 0) * 10) / 10;
+  }, [demands]);
+
   const totalDistance = (startKm !== null && currentKm !== null && currentKm >= startKm)
     ? currentKm - startKm
-    : 0;
+    : estimatedRouteKm;
 
   // Parse timeline events based on demands
   const buildTimeline = () => {

@@ -1680,15 +1680,96 @@ router.post('/driver/bill-collection', authenticateToken, authorizeRoles('DELIVE
 // DRIVER KM RUN HISTORY (DAILY LOGS)
 // ==========================================
 
+const toYMD = (val) => {
+  if (!val) return '';
+  if (val instanceof Date) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return String(val).split('T')[0].split(' ')[0];
+};
+
+/**
+ * Computes round-trip road KM per (driver_id, demand_date) from assigned/delivered demands.
+ */
+async function computeDriverRouteKms(db, { driverId = null, date = null } = {}) {
+  const warehouse = await getWarehouseSettings(db);
+  const whPoint = { lat: Number(warehouse.lat) || DEFAULT_WAREHOUSE.lat, lng: Number(warehouse.lng) || DEFAULT_WAREHOUSE.lng };
+
+  let sql = `
+    SELECT d.id, d.delivery_partner_id, d.demand_date, d.delivery_sequence, d.delivery_status,
+           i.google_location
+    FROM demands d
+    LEFT JOIN institutions i ON d.institution_id = i.id
+    WHERE d.is_deleted = 0
+      AND d.delivery_partner_id IS NOT NULL
+      AND d.status IN ('READY_FOR_DISPATCH', 'DELIVERED', 'FULFILLED')
+      AND COALESCE(d.delivery_status, 'PENDING') NOT IN ('REJECTED', 'CANCELLED')
+  `;
+  const params = [];
+  if (driverId) {
+    sql += ' AND d.delivery_partner_id = ?';
+    params.push(driverId);
+  }
+  if (date) {
+    sql += ' AND d.demand_date = ?';
+    params.push(date);
+  }
+  sql += ' ORDER BY d.demand_date DESC, COALESCE(d.delivery_sequence, 0) ASC, d.id ASC';
+
+  const rows = await db.all(sql, params);
+  const groups = new Map();
+  for (const r of rows) {
+    const dKey = toYMD(r.demand_date);
+    if (!dKey) continue;
+    const gKey = `${r.delivery_partner_id}__${dKey}`;
+    if (!groups.has(gKey)) {
+      groups.set(gKey, { driver_id: r.delivery_partner_id, log_date: dKey, stops: [] });
+    }
+    groups.get(gKey).stops.push(r);
+  }
+
+  const routeMap = new Map();
+  for (const [gKey, grp] of groups.entries()) {
+    const geoStops = [];
+    for (const s of grp.stops) {
+      const pt = parseLatLng(s.google_location);
+      if (pt) geoStops.push({ ...s, lat: pt.lat, lng: pt.lng });
+    }
+    const tour = geoStops.length > 0 ? solveNajdikPehle(geoStops, whPoint) : { totalKm: 0, totalTourMin: 0 };
+    routeMap.set(gKey, {
+      driver_id: grp.driver_id,
+      log_date: grp.log_date,
+      total_km: Math.round((tour.totalKm || 0) * 10) / 10,
+      total_time_min: Math.round(tour.totalTourMin || 0),
+      stops_count: grp.stops.length,
+      geotagged_stops: geoStops.length
+    });
+  }
+  return routeMap;
+}
+
+const calcMatchPercent = (odoKm, autoKm) => {
+  const o = Number(odoKm);
+  const a = Number(autoKm);
+  if (!o || !a || o <= 0 || a <= 0) return null;
+  const maxVal = Math.max(o, a);
+  const pct = (1 - Math.abs(o - a) / maxVal) * 100;
+  return Math.max(0, Math.round(pct * 10) / 10);
+};
+
 // GET driver logs (optionally filtered by date)
 router.get('/km-logs', authenticateToken, async (req, res) => {
   if (req.user.role !== 'ADMIN') return res.status(403).json({ error: 'Access denied' });
   const date = req.query.date || new Date().toISOString().split('T')[0];
   try {
     const db = await getDB();
-    // Get ALL drivers (active and inactive) and their log for the specified date or today
+    // Get ALL drivers (active and inactive) and their log for the specified date
     const drivers = await db.all('SELECT id, name, vehicle_no, phone, rate_per_km, is_active FROM delivery_partners ORDER BY name ASC');
-    const logs = await db.all('SELECT * FROM driver_daily_logs WHERE log_date = ? OR log_date = CURDATE() ORDER BY log_date DESC, id DESC', [date]);
+    const logs = await db.all('SELECT * FROM driver_daily_logs WHERE log_date = ? ORDER BY id DESC', [date]);
+    const routeMap = await computeDriverRouteKms(db, { date });
 
     // Also get the latest recorded km (end_km or start_km) for all drivers for suggestions safely
     const allLatest = await db.all('SELECT driver_id, COALESCE(end_km, start_km) as latest_km, log_date FROM driver_daily_logs WHERE end_km IS NOT NULL OR start_km IS NOT NULL ORDER BY log_date DESC, id DESC');
@@ -1701,6 +1782,14 @@ router.get('/km-logs', authenticateToken, async (req, res) => {
 
     const result = drivers.map(d => {
       const todayLog = logs.find(l => l.driver_id === d.id);
+      const routeInfo = routeMap.get(`${d.id}__${date}`);
+      const odometerKm = (todayLog && todayLog.total_km !== null && todayLog.total_km !== undefined)
+        ? Math.round(Number(todayLog.total_km) * 10) / 10
+        : null;
+      const autoKm = routeInfo ? routeInfo.total_km : null;
+      const effectiveTotalKm = odometerKm !== null ? odometerKm : autoKm;
+      const matchPercent = calcMatchPercent(odometerKm, autoKm);
+
       return {
         driver_id: d.id,
         driver_name: d.name,
@@ -1710,7 +1799,13 @@ router.get('/km-logs', authenticateToken, async (req, res) => {
         log_date: date,
         start_km: todayLog ? todayLog.start_km : null,
         end_km: todayLog ? todayLog.end_km : null,
-        total_km: todayLog ? todayLog.total_km : null,
+        odometer_km: odometerKm,
+        auto_km: autoKm,
+        match_percent: matchPercent,
+        total_km: effectiveTotalKm,
+        total_time_min: routeInfo ? routeInfo.total_time_min : 0,
+        stops_count: routeInfo ? routeInfo.stops_count : 0,
+        source: odometerKm !== null ? 'ODOMETER' : (routeInfo ? 'ROUTE_ESTIMATE' : null),
         suggested_start_km: latestLogsMap[d.id] !== undefined ? latestLogsMap[d.id] : 0
       };
     });
@@ -1801,35 +1896,104 @@ router.get('/driver/:id/km-stats', authenticateToken, async (req, res) => {
     const driver = await db.get('SELECT name, vehicle_no, rate_per_km FROM delivery_partners WHERE id = ?', [driverId]);
     if (!driver) return res.status(404).json({ error: 'Driver not found' });
 
-    // Fetch driver's logs and calculate aggregates in JavaScript for cross-database compatibility
-    const allDriverLogs = await db.all(
-      'SELECT log_date, total_km FROM driver_daily_logs WHERE driver_id = ? AND total_km IS NOT NULL',
-      [driverId]
-    );
+    // Fetch driver's manual logs and route-estimated KMs from all past & current deliveries
+    const [allDriverLogs, routeMap] = await Promise.all([
+      db.all('SELECT log_date, start_km, end_km, total_km FROM driver_daily_logs WHERE driver_id = ?', [driverId]),
+      computeDriverRouteKms(db, { driverId })
+    ]);
+
+    const byDate = new Map();
+    for (const l of allDriverLogs) {
+      const dKey = toYMD(l.log_date);
+      if (!dKey) continue;
+      const odoKm = l.total_km !== null && l.total_km !== undefined ? Math.round(parseFloat(l.total_km) * 10) / 10 : null;
+      byDate.set(dKey, {
+        log_date: dKey,
+        start_km: l.start_km,
+        end_km: l.end_km,
+        odometer_km: odoKm,
+        auto_km: null,
+        match_percent: null,
+        total_km: odoKm,
+        total_time_min: 0,
+        stops_count: 0,
+        source: odoKm !== null ? 'ODOMETER' : null
+      });
+    }
+
+    for (const r of routeMap.values()) {
+      const existing = byDate.get(r.log_date);
+      if (existing) {
+        existing.stops_count = r.stops_count;
+        existing.total_time_min = r.total_time_min || 0;
+        existing.auto_km = r.total_km;
+        existing.match_percent = calcMatchPercent(existing.odometer_km, r.total_km);
+        if (existing.total_km === null) {
+          existing.total_km = r.total_km;
+          existing.source = 'ROUTE_ESTIMATE';
+        }
+      } else {
+        byDate.set(r.log_date, {
+          log_date: r.log_date,
+          start_km: null,
+          end_km: null,
+          odometer_km: null,
+          auto_km: r.total_km,
+          match_percent: null,
+          total_km: r.total_km,
+          total_time_min: r.total_time_min || 0,
+          stops_count: r.stops_count,
+          source: 'ROUTE_ESTIMATE'
+        });
+      }
+    }
 
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const todayStr = toYMD(now);
+    const sevenDaysAgo = toYMD(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000));
     const currentMonthPrefix = todayStr.substring(0, 7); // YYYY-MM
     const currentYearPrefix = todayStr.substring(0, 4); // YYYY
 
-    let todayKm = 0;
-    let weekKm = 0;
-    let monthKm = 0;
-    let yearKm = 0;
-    let allTimeKm = 0;
+    let todayKm = 0, weekKm = 0, monthKm = 0, yearKm = 0, allTimeKm = 0;
+    let todayAutoKm = 0, weekAutoKm = 0, monthAutoKm = 0, allTimeAutoKm = 0;
+    let todayOdoKm = 0, weekOdoKm = 0, monthOdoKm = 0, allTimeOdoKm = 0;
+    let todayTimeMin = 0, weekTimeMin = 0, monthTimeMin = 0, allTimeMin = 0;
 
-    for (const l of allDriverLogs) {
-      const km = parseFloat(l.total_km) || 0;
-      const logD = typeof l.log_date === 'string' ? l.log_date.split('T')[0] : '';
+    for (const entry of byDate.values()) {
+      const km = parseFloat(entry.total_km) || 0;
+      const autoK = parseFloat(entry.auto_km) || 0;
+      const odoK = parseFloat(entry.odometer_km) || 0;
+      const tMin = Number(entry.total_time_min) || 0;
+      const logD = entry.log_date;
+
       allTimeKm += km;
-      if (logD === todayStr) todayKm += km;
-      if (logD >= sevenDaysAgo) weekKm += km;
-      if (logD.startsWith(currentMonthPrefix)) monthKm += km;
+      allTimeAutoKm += autoK;
+      allTimeOdoKm += odoK;
+      allTimeMin += tMin;
+      if (logD === todayStr) {
+        todayKm += km;
+        todayAutoKm += autoK;
+        todayOdoKm += odoK;
+        todayTimeMin += tMin;
+      }
+      if (logD >= sevenDaysAgo && logD <= todayStr) {
+        weekKm += km;
+        weekAutoKm += autoK;
+        weekOdoKm += odoK;
+        weekTimeMin += tMin;
+      }
+      if (logD.startsWith(currentMonthPrefix)) {
+        monthKm += km;
+        monthAutoKm += autoK;
+        monthOdoKm += odoK;
+        monthTimeMin += tMin;
+      }
       if (logD.startsWith(currentYearPrefix)) yearKm += km;
     }
 
-    const recentLogs = await db.all('SELECT log_date, start_km, end_km, total_km FROM driver_daily_logs WHERE driver_id = ? ORDER BY log_date DESC LIMIT 5', [driverId]);
+    const recentLogs = Array.from(byDate.values())
+      .sort((a, b) => b.log_date.localeCompare(a.log_date))
+      .slice(0, 30);
 
     res.json({
       driver,
@@ -1838,7 +2002,23 @@ router.get('/driver/:id/km-stats', authenticateToken, async (req, res) => {
         week: Math.round(weekKm * 100) / 100,
         month: Math.round(monthKm * 100) / 100,
         year: Math.round(yearKm * 100) / 100,
-        allTime: Math.round(allTimeKm * 100) / 100
+        allTime: Math.round(allTimeKm * 100) / 100,
+        todayAutoKm: Math.round(todayAutoKm * 10) / 10,
+        weekAutoKm: Math.round(weekAutoKm * 10) / 10,
+        monthAutoKm: Math.round(monthAutoKm * 10) / 10,
+        allTimeAutoKm: Math.round(allTimeAutoKm * 10) / 10,
+        todayOdoKm: Math.round(todayOdoKm * 10) / 10,
+        weekOdoKm: Math.round(weekOdoKm * 10) / 10,
+        monthOdoKm: Math.round(monthOdoKm * 10) / 10,
+        allTimeOdoKm: Math.round(allTimeOdoKm * 10) / 10,
+        todayMatchPct: calcMatchPercent(todayOdoKm, todayAutoKm),
+        weekMatchPct: calcMatchPercent(weekOdoKm, weekAutoKm),
+        monthMatchPct: calcMatchPercent(monthOdoKm, monthAutoKm),
+        allTimeMatchPct: calcMatchPercent(allTimeOdoKm, allTimeAutoKm),
+        todayTimeMin: Math.round(todayTimeMin),
+        weekTimeMin: Math.round(weekTimeMin),
+        monthTimeMin: Math.round(monthTimeMin),
+        allTimeMin: Math.round(allTimeMin)
       },
       recentLogs
     });

@@ -56,6 +56,7 @@ export default function DocumentationPage() {
   const [bulkMergeSameDemand, setBulkMergeSameDemand] = useState(true);
   const [bulkProgress, setBulkProgress] = useState({ current: 0, total: 0 });
   const [bulkResultSummary, setBulkResultSummary] = useState(null);
+  const [bulkBrowserWarning, setBulkBrowserWarning] = useState(false);
 
   // Fetch delivered demands
   const fetchDeliveredDemands = useCallback(async () => {
@@ -1166,6 +1167,7 @@ export default function DocumentationPage() {
     if (fileList.length === 0) return;
 
     setBulkScanning(true);
+    setBulkBrowserWarning(false);
     setBulkScanProgress({ current: 0, total: fileList.length });
     try {
       const results = new Array(fileList.length);
@@ -1188,6 +1190,9 @@ export default function DocumentationPage() {
           if (isPdf) {
             // For PDFs: match strictly by "Other References" inside the PDF (never by filename)
             const pdfInfo = await extractDemandFromPdf(file);
+            if (pdfInfo.browserUnsupported) {
+              setBulkBrowserWarning(true);
+            }
             invoiceNo = pdfInfo.invoiceNo || '';
             invoiceDate = pdfInfo.invoiceDate || '';
             pdfDemandNum = pdfInfo.demandNum;
@@ -2513,6 +2518,19 @@ export default function DocumentationPage() {
                 </div>
               )}
 
+              {/* Browser Compatibility Warning */}
+              {bulkBrowserWarning && (
+                <div className="p-3.5 bg-rose-50 border border-rose-300 rounded-2xl flex items-start gap-2.5 text-xs text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-black">Outdated Browser Detected — Please Upgrade Your Browser</p>
+                    <p className="text-[11px] font-medium text-rose-800 mt-0.5">
+                      This browser does not support automatic PDF/OCR matching. Please upgrade to a newer browser (Chrome 119+, Edge 119+, or Firefox 121+) for Auto-Match, or select demands manually below.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Match Summary Bar */}
               {bulkFiles.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-100 rounded-2xl border border-slate-200">
@@ -2543,7 +2561,10 @@ export default function DocumentationPage() {
                     {!bulkUploading && (
                       <button
                         type="button"
-                        onClick={() => setBulkFiles([])}
+                        onClick={() => {
+                          setBulkFiles([]);
+                          setBulkBrowserWarning(false);
+                        }}
                         className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
                       >
                         Clear All

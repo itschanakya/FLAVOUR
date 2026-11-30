@@ -14,6 +14,7 @@ import ManageUnits from './ManageUnits';
 import UnitMenuManager from '../components/UnitMenuManager';
 import CustomDateInput from '../components/CustomDateInput';
 import DataBackupPanel from '../components/DataBackupPanel';
+import { DEFAULT_WAREHOUSE, parseLatLng, solveNearestFirstClient } from '../utils/routeOptimizer';
 
 export const VEHICLE_PRESETS = {
   ECO: {
@@ -258,6 +259,7 @@ export default function AppSettings() {
   const [kmLogDate, setKmLogDate] = useState(new Date().toISOString().split('T')[0]);
   const [editingKm, setEditingKm] = useState({});
   const [kmStatsModal, setKmStatsModal] = useState({ open: false, driver: null, stats: null, recentLogs: [], loading: false });
+  const [summaryDateFilter, setSummaryDateFilter] = useState('');
   const [kmHistorySubTab, setKmHistorySubTab] = useState('daily-run'); // 'daily-run' or 'km-summary'
 
   const daysOfWeek = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -460,6 +462,51 @@ export default function AppSettings() {
     }
   };
 
+  const computeClientRouteMap = async (driverIdFilter = null) => {
+    try {
+      const [demRes, whRes] = await Promise.all([
+        fetch(`/api/delivery/demands?t=${Date.now()}`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`/api/delivery/warehouse?t=${Date.now()}`, { headers: { Authorization: `Bearer ${token}` } })
+      ]);
+      const allDemands = demRes.ok ? await demRes.json() : [];
+      const whData = whRes.ok ? await whRes.json().catch(() => null) : null;
+      const wh = whData?.warehouse || DEFAULT_WAREHOUSE;
+      const whPoint = { lat: Number(wh.lat) || DEFAULT_WAREHOUSE.lat, lng: Number(wh.lng) || DEFAULT_WAREHOUSE.lng };
+
+      const groups = new Map();
+      (Array.isArray(allDemands) ? allDemands : []).forEach(d => {
+        if (!d.delivery_partner_id) return;
+        if (driverIdFilter && String(d.delivery_partner_id) !== String(driverIdFilter)) return;
+        if (d.delivery_status === 'REJECTED' || d.delivery_status === 'CANCELLED' || d.status === 'REJECTED' || d.status === 'CANCELLED') return;
+        const dKey = String(d.demand_date || '').split('T')[0].split(' ')[0];
+        if (!dKey) return;
+        const gKey = `${d.delivery_partner_id}__${dKey}`;
+        if (!groups.has(gKey)) groups.set(gKey, { driver_id: d.delivery_partner_id, log_date: dKey, stops: [] });
+        groups.get(gKey).stops.push(d);
+      });
+
+      const routeMap = new Map();
+      for (const [gKey, grp] of groups.entries()) {
+        const geoStops = [];
+        for (const s of grp.stops) {
+          const pt = parseLatLng(s.google_location);
+          if (pt) geoStops.push({ ...s, lat: pt.lat, lng: pt.lng });
+        }
+        const tour = geoStops.length > 0 ? solveNearestFirstClient(geoStops, whPoint) : { totalKm: 0, totalTourMin: 0 };
+        routeMap.set(gKey, {
+          driver_id: grp.driver_id,
+          log_date: grp.log_date,
+          auto_km: Math.round((tour.totalKm || 0) * 10) / 10,
+          total_time_min: Math.round(tour.totalTourMin || 0),
+          stops_count: grp.stops.length
+        });
+      }
+      return routeMap;
+    } catch {
+      return new Map();
+    }
+  };
+
   const fetchDriverKmStats = async (driverId) => {
     try {
       setKmStatsModal(prev => ({ ...prev, open: true, loading: true }));
@@ -468,7 +515,102 @@ export default function AppSettings() {
       });
       const data = await res.json();
       if (res.ok) {
-        setKmStatsModal({ open: true, driver: data.driver, stats: data.stats, recentLogs: data.recentLogs, loading: false });
+        if (data.stats && data.stats.allTimeAutoKm !== undefined) {
+          setKmStatsModal({ open: true, driver: data.driver, stats: data.stats, recentLogs: data.recentLogs, loading: false });
+          return;
+        }
+        // Fallback when backend hasn't been restarted yet: compute Auto KM & Time from /api/delivery/demands
+        const routeMap = await computeClientRouteMap(driverId);
+        const byDate = new Map();
+        (data.recentLogs || []).forEach(l => {
+          const dKey = String(l.log_date || '').split('T')[0].split(' ')[0];
+          if (!dKey) return;
+          const odoKm = l.total_km !== null && l.total_km !== undefined ? Math.round(parseFloat(l.total_km) * 10) / 10 : null;
+          byDate.set(dKey, {
+            log_date: dKey,
+            start_km: l.start_km,
+            end_km: l.end_km,
+            odometer_km: odoKm,
+            auto_km: null,
+            match_percent: null,
+            total_km: odoKm,
+            total_time_min: 0,
+            stops_count: 0
+          });
+        });
+        for (const r of routeMap.values()) {
+          const existing = byDate.get(r.log_date);
+          if (existing) {
+            existing.auto_km = r.auto_km;
+            existing.total_time_min = r.total_time_min;
+            existing.stops_count = r.stops_count;
+            if (existing.odometer_km > 0 && r.auto_km > 0) {
+              existing.match_percent = Math.max(0, Math.round((1 - Math.abs(existing.odometer_km - r.auto_km) / Math.max(existing.odometer_km, r.auto_km)) * 1000) / 10);
+            }
+            if (existing.total_km === null) existing.total_km = r.auto_km;
+          } else {
+            byDate.set(r.log_date, {
+              log_date: r.log_date,
+              start_km: null,
+              end_km: null,
+              odometer_km: null,
+              auto_km: r.auto_km,
+              match_percent: null,
+              total_km: r.auto_km,
+              total_time_min: r.total_time_min,
+              stops_count: r.stops_count
+            });
+          }
+        }
+        const now = new Date();
+        const toYMDLocal = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        const todayStr = toYMDLocal(now);
+        const sevenDaysAgo = toYMDLocal(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7));
+        const monthPrefix = todayStr.substring(0, 7);
+        let todayKm = 0, weekKm = 0, monthKm = 0, allTimeKm = 0;
+        let todayAutoKm = 0, weekAutoKm = 0, monthAutoKm = 0, allTimeAutoKm = 0;
+        let todayOdoKm = 0, weekOdoKm = 0, monthOdoKm = 0, allTimeOdoKm = 0;
+        let todayTimeMin = 0, weekTimeMin = 0, monthTimeMin = 0, allTimeMin = 0;
+        for (const e of byDate.values()) {
+          const km = Number(e.total_km) || 0;
+          const aK = Number(e.auto_km) || 0;
+          const oK = Number(e.odometer_km) || 0;
+          const tM = Number(e.total_time_min) || 0;
+          allTimeKm += km; allTimeAutoKm += aK; allTimeOdoKm += oK; allTimeMin += tM;
+          if (e.log_date === todayStr) { todayKm += km; todayAutoKm += aK; todayOdoKm += oK; todayTimeMin += tM; }
+          if (e.log_date >= sevenDaysAgo && e.log_date <= todayStr) { weekKm += km; weekAutoKm += aK; weekOdoKm += oK; weekTimeMin += tM; }
+          if (e.log_date.startsWith(monthPrefix)) { monthKm += km; monthAutoKm += aK; monthOdoKm += oK; monthTimeMin += tM; }
+        }
+        const calcPct = (o, a) => (o > 0 && a > 0 ? Math.max(0, Math.round((1 - Math.abs(o - a) / Math.max(o, a)) * 1000) / 10) : null);
+        const recentLogs = Array.from(byDate.values()).sort((a, b) => b.log_date.localeCompare(a.log_date)).slice(0, 30);
+        setKmStatsModal({
+          open: true,
+          driver: data.driver,
+          stats: {
+            today: Math.round(todayKm * 10) / 10,
+            week: Math.round(weekKm * 10) / 10,
+            month: Math.round(monthKm * 10) / 10,
+            allTime: Math.round(allTimeKm * 10) / 10,
+            todayAutoKm: Math.round(todayAutoKm * 10) / 10,
+            weekAutoKm: Math.round(weekAutoKm * 10) / 10,
+            monthAutoKm: Math.round(monthAutoKm * 10) / 10,
+            allTimeAutoKm: Math.round(allTimeAutoKm * 10) / 10,
+            todayOdoKm: Math.round(todayOdoKm * 10) / 10,
+            weekOdoKm: Math.round(weekOdoKm * 10) / 10,
+            monthOdoKm: Math.round(monthOdoKm * 10) / 10,
+            allTimeOdoKm: Math.round(allTimeOdoKm * 10) / 10,
+            todayMatchPct: calcPct(todayOdoKm, todayAutoKm),
+            weekMatchPct: calcPct(weekOdoKm, weekAutoKm),
+            monthMatchPct: calcPct(monthOdoKm, monthAutoKm),
+            allTimeMatchPct: calcPct(allTimeOdoKm, allTimeAutoKm),
+            todayTimeMin,
+            weekTimeMin,
+            monthTimeMin,
+            allTimeMin
+          },
+          recentLogs,
+          loading: false
+        });
       } else {
         alert(data.error || 'Failed to fetch driver stats');
         setKmStatsModal({ open: false, driver: null, stats: null, recentLogs: [], loading: false });
@@ -1596,9 +1738,11 @@ export default function AppSettings() {
                               <thead className="bg-slate-50 text-[11px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200">
                                 <tr>
                                   <th className="p-4">Driver & Vehicle</th>
-                                  <th className="p-4 w-48">Day Start KM</th>
-                                  <th className="p-4 w-48">Day End KM</th>
-                                  <th className="p-4 text-center">Total KM</th>
+                                  <th className="p-4 w-44">Day Start KM</th>
+                                  <th className="p-4 w-44">Day End KM</th>
+                                  <th className="p-4 text-center">Odometer KM</th>
+                                  <th className="p-4 text-center">Auto KM & Time</th>
+                                  <th className="p-4 text-center">Match %</th>
                                   <th className="p-4 text-center">Rate / KM</th>
                                   <th className="p-4 text-center">Total Amount</th>
                                   <th className="p-4 text-right">Actions</th>
@@ -1607,7 +1751,7 @@ export default function AppSettings() {
                               <tbody className="divide-y divide-slate-100">
                                 {kmLogs.length === 0 ? (
                                   <tr>
-                                    <td colSpan="7" className="p-8 text-center text-slate-500 font-bold">
+                                    <td colSpan="9" className="p-8 text-center text-slate-500 font-bold">
                                       No drivers found.
                                     </td>
                                   </tr>
@@ -1720,9 +1864,45 @@ export default function AppSettings() {
                                       </td>
 
                                       <td className="p-4 text-center align-top">
-                                        {log.total_km !== null ? (
-                                          <span className="font-black text-emerald-600 text-sm">
-                                            {log.total_km} KM
+                                        {log.odometer_km !== null && log.odometer_km !== undefined ? (
+                                          <span className="font-black text-emerald-700 text-sm">
+                                            {log.odometer_km} KM
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-400 text-xs font-medium">--</span>
+                                        )}
+                                      </td>
+
+                                      <td className="p-4 text-center align-top">
+                                        {log.auto_km !== null && log.auto_km !== undefined ? (
+                                          <div className="flex flex-col items-center gap-0.5">
+                                            <span className="font-black text-indigo-700 text-sm">
+                                              {log.auto_km} KM
+                                            </span>
+                                            {log.total_time_min > 0 && (
+                                              <span className="text-[11px] font-bold text-slate-600">
+                                                {Math.floor(log.total_time_min / 60)}h {log.total_time_min % 60}m
+                                              </span>
+                                            )}
+                                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                              Geotag ({log.stops_count || 0} stops)
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-slate-400 text-xs font-medium">--</span>
+                                        )}
+                                      </td>
+
+                                      <td className="p-4 text-center align-top">
+                                        {log.match_percent !== null && log.match_percent !== undefined ? (
+                                          <span className={`inline-flex items-center px-2 py-1 rounded-lg text-xs font-black border ${
+                                            log.match_percent >= 90
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              : log.match_percent >= 75
+                                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                                          }`}>
+                                            {log.match_percent}%
                                           </span>
                                         ) : (
                                           <span className="text-slate-400 text-xs font-medium">--</span>
@@ -1786,28 +1966,51 @@ export default function AppSettings() {
                       </>
                     ) : (
                       <div className="space-y-6">
-                        {/* Driver Slicer */}
-                        <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-hide">
-                          {kmLogs.length === 0 ? (
-                            <div className="text-slate-500 text-sm font-medium">No drivers found.</div>
-                          ) : (
-                            kmLogs.map(driver => (
+                        {/* Driver Slicer & Date Filter */}
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
+                          <div className="flex gap-3 overflow-x-auto scrollbar-hide">
+                            {kmLogs.length === 0 ? (
+                              <div className="text-slate-500 text-sm font-medium">No drivers found.</div>
+                            ) : (
+                              kmLogs.map(driver => (
+                                <button
+                                  key={`slicer_${driver.driver_id}`}
+                                  onClick={() => fetchDriverKmStats(driver.driver_id)}
+                                  className={`flex-shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl border transition-all ${kmStatsModal.driver?.name === driver.driver_name
+                                    ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm'
+                                    : 'bg-white border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50/50'
+                                    }`}
+                                >
+                                  <Truck className={`w-4 h-4 ${kmStatsModal.driver?.name === driver.driver_name ? 'text-blue-600' : 'text-slate-400'}`} />
+                                  <div className="text-left">
+                                    <div className="text-sm font-bold">{driver.driver_name}</div>
+                                    <div className="text-[10px] font-medium opacity-80">{driver.vehicle_no || 'No Vehicle'}</div>
+                                  </div>
+                                </button>
+                              ))
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <label className="text-xs font-bold text-slate-600">Date:</label>
+                            <div className="w-40">
+                              <CustomDateInput
+                                value={summaryDateFilter}
+                                onChange={(newDate) => setSummaryDateFilter(newDate)}
+                                compact={true}
+                                className="!text-xs !font-bold !py-2 !px-3 !bg-white !border-slate-300 shadow-sm"
+                              />
+                            </div>
+                            {summaryDateFilter && (
                               <button
-                                key={`slicer_${driver.driver_id}`}
-                                onClick={() => fetchDriverKmStats(driver.driver_id)}
-                                className={`flex-shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl border transition-all ${kmStatsModal.driver?.name === driver.driver_name
-                                  ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm'
-                                  : 'bg-white border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50/50'
-                                  }`}
+                                type="button"
+                                onClick={() => setSummaryDateFilter('')}
+                                className="px-2.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
                               >
-                                <Truck className={`w-4 h-4 ${kmStatsModal.driver?.name === driver.driver_name ? 'text-blue-600' : 'text-slate-400'}`} />
-                                <div className="text-left">
-                                  <div className="text-sm font-bold">{driver.driver_name}</div>
-                                  <div className="text-[10px] font-medium opacity-80">{driver.vehicle_no || 'No Vehicle'}</div>
-                                </div>
+                                All Dates
                               </button>
-                            ))
-                          )}
+                            )}
+                          </div>
                         </div>
 
                         {/* Inline Stats Section */}
@@ -1821,20 +2024,46 @@ export default function AppSettings() {
                             <div>
                               <h4 className="text-xs font-black text-slate-800 mb-2 uppercase tracking-wide text-slate-500">Summary</h4>
                               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                                {/* Today */}
-                                <div className="border border-slate-200 bg-white rounded-xl overflow-hidden shadow-sm flex flex-col">
-                                  <div className="bg-blue-50/80 border-b border-blue-100 px-3 py-1.5">
-                                    <div className="text-[10px] font-black uppercase text-blue-700 tracking-wider">Today</div>
-                                  </div>
-                                  <div className="p-3">
-                                    <div className="text-lg font-black text-slate-800 leading-none mb-1 flex items-baseline gap-1">
-                                      {kmStatsModal.stats.today} <span className="text-[10px] text-slate-400 font-bold">KM</span>
+                                {/* Today / Selected Date */}
+                                {(() => {
+                                  const selectedRow = summaryDateFilter
+                                    ? (kmStatsModal.recentLogs || []).find(r => r.log_date === summaryDateFilter)
+                                    : null;
+                                  const dKm = summaryDateFilter ? (selectedRow?.total_km ?? 0) : kmStatsModal.stats.today;
+                                  const dAuto = summaryDateFilter ? (selectedRow?.auto_km ?? 0) : (kmStatsModal.stats.todayAutoKm ?? 0);
+                                  const dOdo = summaryDateFilter ? (selectedRow?.odometer_km ?? 0) : (kmStatsModal.stats.todayOdoKm ?? 0);
+                                  const dMatch = summaryDateFilter ? selectedRow?.match_percent : kmStatsModal.stats.todayMatchPct;
+                                  const dTime = summaryDateFilter ? (selectedRow?.total_time_min ?? 0) : (kmStatsModal.stats.todayTimeMin ?? 0);
+                                  const dLabel = summaryDateFilter ? `Date (${formatDDMMYYYY(summaryDateFilter)})` : `Today (${formatDDMMYYYY(new Date().toISOString().split('T')[0])})`;
+                                  return (
+                                    <div className="border border-slate-200 bg-white rounded-xl overflow-hidden shadow-sm flex flex-col">
+                                      <div className="bg-blue-50/80 border-b border-blue-100 px-3 py-1.5">
+                                        <div className="text-[10px] font-black uppercase text-blue-700 tracking-wider">{dLabel}</div>
+                                      </div>
+                                      <div className="p-3">
+                                        <div className="text-lg font-black text-slate-800 leading-none mb-1 flex items-baseline gap-1">
+                                          {dKm} <span className="text-[10px] text-slate-400 font-bold">KM</span>
+                                        </div>
+                                        <div className="text-[10px] font-bold text-slate-500">
+                                          Auto: {dAuto} • Odo: {dOdo}
+                                        </div>
+                                        {dMatch !== null && dMatch !== undefined && (
+                                          <div className="text-[10px] font-black text-emerald-700 mt-0.5">
+                                            Match: {dMatch}%
+                                          </div>
+                                        )}
+                                        {dTime > 0 && (
+                                          <div className="text-[11px] font-bold text-blue-600 mt-0.5">
+                                            {Math.floor(dTime / 60)}h {dTime % 60}m
+                                          </div>
+                                        )}
+                                        {kmStatsModal.driver?.rate_per_km > 0 && (
+                                          <div className="text-[11px] font-bold text-slate-500 mt-1">₹{(dKm * kmStatsModal.driver.rate_per_km).toFixed(2)}</div>
+                                        )}
+                                      </div>
                                     </div>
-                                    {kmStatsModal.driver?.rate_per_km > 0 && (
-                                      <div className="text-[11px] font-bold text-slate-500 mt-1">₹{(kmStatsModal.stats.today * kmStatsModal.driver.rate_per_km).toFixed(2)}</div>
-                                    )}
-                                  </div>
-                                </div>
+                                  );
+                                })()}
                                 {/* This Week */}
                                 <div className="border border-slate-200 bg-white rounded-xl overflow-hidden shadow-sm flex flex-col">
                                   <div className="bg-indigo-50/80 border-b border-indigo-100 px-3 py-1.5">
@@ -1844,6 +2073,19 @@ export default function AppSettings() {
                                     <div className="text-lg font-black text-slate-800 leading-none mb-1 flex items-baseline gap-1">
                                       {kmStatsModal.stats.week} <span className="text-[10px] text-slate-400 font-bold">KM</span>
                                     </div>
+                                    <div className="text-[10px] font-bold text-slate-500">
+                                      Auto: {kmStatsModal.stats.weekAutoKm ?? 0} • Odo: {kmStatsModal.stats.weekOdoKm ?? 0}
+                                    </div>
+                                    {kmStatsModal.stats.weekMatchPct !== null && kmStatsModal.stats.weekMatchPct !== undefined && (
+                                      <div className="text-[10px] font-black text-emerald-700 mt-0.5">
+                                        Match: {kmStatsModal.stats.weekMatchPct}%
+                                      </div>
+                                    )}
+                                    {kmStatsModal.stats.weekTimeMin > 0 && (
+                                      <div className="text-[11px] font-bold text-indigo-600 mt-0.5">
+                                        {Math.floor(kmStatsModal.stats.weekTimeMin / 60)}h {kmStatsModal.stats.weekTimeMin % 60}m
+                                      </div>
+                                    )}
                                     {kmStatsModal.driver?.rate_per_km > 0 && (
                                       <div className="text-[11px] font-bold text-slate-500 mt-1">₹{(kmStatsModal.stats.week * kmStatsModal.driver.rate_per_km).toFixed(2)}</div>
                                     )}
@@ -1858,6 +2100,19 @@ export default function AppSettings() {
                                     <div className="text-lg font-black text-slate-800 leading-none mb-1 flex items-baseline gap-1">
                                       {kmStatsModal.stats.month} <span className="text-[10px] text-slate-400 font-bold">KM</span>
                                     </div>
+                                    <div className="text-[10px] font-bold text-slate-500">
+                                      Auto: {kmStatsModal.stats.monthAutoKm ?? 0} • Odo: {kmStatsModal.stats.monthOdoKm ?? 0}
+                                    </div>
+                                    {kmStatsModal.stats.monthMatchPct !== null && kmStatsModal.stats.monthMatchPct !== undefined && (
+                                      <div className="text-[10px] font-black text-emerald-700 mt-0.5">
+                                        Match: {kmStatsModal.stats.monthMatchPct}%
+                                      </div>
+                                    )}
+                                    {kmStatsModal.stats.monthTimeMin > 0 && (
+                                      <div className="text-[11px] font-bold text-violet-600 mt-0.5">
+                                        {Math.floor(kmStatsModal.stats.monthTimeMin / 60)}h {kmStatsModal.stats.monthTimeMin % 60}m
+                                      </div>
+                                    )}
                                     {kmStatsModal.driver?.rate_per_km > 0 && (
                                       <div className="text-[11px] font-bold text-slate-500 mt-1">₹{(kmStatsModal.stats.month * kmStatsModal.driver.rate_per_km).toFixed(2)}</div>
                                     )}
@@ -1872,6 +2127,19 @@ export default function AppSettings() {
                                     <div className="text-lg font-black text-slate-800 leading-none mb-1 flex items-baseline gap-1">
                                       {kmStatsModal.stats.allTime} <span className="text-[10px] text-slate-400 font-bold">KM</span>
                                     </div>
+                                    <div className="text-[10px] font-bold text-slate-500">
+                                      Auto: {kmStatsModal.stats.allTimeAutoKm ?? 0} • Odo: {kmStatsModal.stats.allTimeOdoKm ?? 0}
+                                    </div>
+                                    {kmStatsModal.stats.allTimeMatchPct !== null && kmStatsModal.stats.allTimeMatchPct !== undefined && (
+                                      <div className="text-[10px] font-black text-emerald-700 mt-0.5">
+                                        Match: {kmStatsModal.stats.allTimeMatchPct}%
+                                      </div>
+                                    )}
+                                    {kmStatsModal.stats.allTimeMin > 0 && (
+                                      <div className="text-[11px] font-bold text-slate-600 mt-0.5">
+                                        {Math.floor(kmStatsModal.stats.allTimeMin / 60)}h {kmStatsModal.stats.allTimeMin % 60}m
+                                      </div>
+                                    )}
                                     {kmStatsModal.driver?.rate_per_km > 0 && (
                                       <div className="text-[11px] font-bold text-slate-500 mt-1">₹{(kmStatsModal.stats.allTime * kmStatsModal.driver.rate_per_km).toFixed(2)}</div>
                                     )}
@@ -1886,32 +2154,69 @@ export default function AppSettings() {
                                 <CalendarDays className="w-3.5 h-3.5" /> Recent Activity
                               </h4>
                               <div className="border border-slate-200 rounded-xl overflow-hidden">
-                                <div className="max-h-32 overflow-y-auto scrollbar-thin">
+                                <div className="max-h-72 overflow-y-auto scrollbar-thin">
                                   <table className="w-full text-left text-sm">
                                     <thead className="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200 sticky top-0">
                                       <tr>
                                         <th className="px-3 py-2">Date</th>
                                         <th className="px-3 py-2">Start</th>
                                         <th className="px-3 py-2">End</th>
-                                        <th className="px-3 py-2 text-right">Dist.</th>
+                                        <th className="px-3 py-2 text-right">Odo KM</th>
+                                        <th className="px-3 py-2 text-right">Auto KM</th>
+                                        <th className="px-3 py-2 text-center">Match %</th>
+                                        <th className="px-3 py-2 text-right">Time</th>
                                         <th className="px-3 py-2 text-right">Amt.</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
-                                      {kmStatsModal.recentLogs.length === 0 ? (
-                                        <tr>
-                                          <td colSpan="5" className="px-3 py-4 text-center text-slate-500 text-[11px] font-bold">No recent logs found.</td>
-                                        </tr>
-                                      ) : (
-                                        kmStatsModal.recentLogs.map((log, idx) => (
+                                      {(() => {
+                                        const visibleLogs = summaryDateFilter
+                                          ? (kmStatsModal.recentLogs || []).filter(l => l.log_date === summaryDateFilter)
+                                          : (kmStatsModal.recentLogs || []);
+                                        if (visibleLogs.length === 0) {
+                                          return (
+                                            <tr>
+                                              <td colSpan="8" className="px-3 py-4 text-center text-slate-500 text-[11px] font-bold">
+                                                {summaryDateFilter ? `No logs found for ${formatDDMMYYYY(summaryDateFilter)}.` : 'No recent logs found.'}
+                                              </td>
+                                            </tr>
+                                          );
+                                        }
+                                        return visibleLogs.map((log, idx) => (
                                           <tr key={idx} className="hover:bg-slate-50 transition-colors text-[11px]">
                                             <td className="px-3 py-2 font-mono font-medium text-slate-700">{formatDDMMYYYY(log.log_date)}</td>
                                             <td className="px-3 py-2 font-mono text-slate-600">{log.start_km !== null ? log.start_km : '--'}</td>
                                             <td className="px-3 py-2 font-mono text-slate-600">{log.end_km !== null ? log.end_km : '--'}</td>
+                                            <td className="px-3 py-2 text-right font-black text-emerald-600">
+                                              {log.odometer_km !== null && log.odometer_km !== undefined ? `${log.odometer_km} KM` : '--'}
+                                            </td>
                                             <td className="px-3 py-2 text-right">
-                                              {log.total_km !== null ? (
-                                                <span className="font-black text-emerald-600">{log.total_km}</span>
+                                              {log.auto_km !== null && log.auto_km !== undefined ? (
+                                                <span className="inline-flex items-center gap-1.5 font-black text-indigo-600">
+                                                  {log.auto_km} KM
+                                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                                    {log.stops_count || 0} stops
+                                                  </span>
+                                                </span>
                                               ) : '--'}
+                                            </td>
+                                            <td className="px-3 py-2 text-center">
+                                              {log.match_percent !== null && log.match_percent !== undefined ? (
+                                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black border ${
+                                                  log.match_percent >= 90
+                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                    : log.match_percent >= 75
+                                                      ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                                                }`}>
+                                                  {log.match_percent}%
+                                                </span>
+                                              ) : '--'}
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-bold text-slate-600">
+                                              {log.total_time_min > 0
+                                                ? `${Math.floor(log.total_time_min / 60)}h ${log.total_time_min % 60}m`
+                                                : '--'}
                                             </td>
                                             <td className="px-3 py-2 text-right">
                                               {log.total_km !== null && kmStatsModal.driver?.rate_per_km > 0 ? (
@@ -1919,8 +2224,8 @@ export default function AppSettings() {
                                               ) : '--'}
                                             </td>
                                           </tr>
-                                        ))
-                                      )}
+                                        ));
+                                      })()}
                                     </tbody>
                                   </table>
                                 </div>

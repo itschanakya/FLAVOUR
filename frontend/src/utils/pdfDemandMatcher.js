@@ -475,7 +475,18 @@ export async function extractDemandFromPdf(fileOrBytes) {
     return result;
   } catch (err) {
     console.warn('extractDemandFromPdf error:', err);
-    return { demandNum: null, demandFull: null, invoiceNo: '', invoiceDate: '', method: null };
+    const msg = err?.message || '';
+    const browserUnsupported =
+      typeof Promise.withResolvers !== 'function' ||
+      /withResolvers|is not a function|not supported|WebAssembly/i.test(msg);
+    return {
+      demandNum: null,
+      demandFull: null,
+      invoiceNo: '',
+      invoiceDate: '',
+      method: null,
+      browserUnsupported
+    };
   }
 }
 
