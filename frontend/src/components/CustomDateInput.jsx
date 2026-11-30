@@ -126,36 +126,32 @@ export default function CustomDateInput({
         className={className || defaultInputClass}
       />
 
-      {/* Right Calendar Picker Trigger Button */}
-      <button
-        type="button"
-        onClick={openCalendar}
-        className={compact 
-          ? "absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-slate-200 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
-          : "absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
+      {/* Right Calendar Picker Trigger + Direct Native Date Input Overlay */}
+      <div
+        className={compact
+          ? "absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded hover:bg-slate-200 text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
+          : "absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded text-slate-500 hover:text-blue-600 transition-colors cursor-pointer"
         }
         title="Open Calendar Picker"
       >
-        <Calendar className="w-3.5 h-3.5" />
-      </button>
-
-      {/* Hidden Native Date Input for Picker GUI */}
-      <input
-        ref={hiddenDateRef}
-        type="date"
-        min={min}
-        max={max}
-        value={value || ''}
-        onChange={(e) => {
-          if (e.target.value) {
-            setDisplayText(isoToDDMMYYYY(e.target.value));
-            if (onChange) onChange(e.target.value);
-          }
-        }}
-        className="sr-only pointer-events-none"
-        tabIndex={-1}
-        aria-hidden="true"
-      />
+        <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+        <input
+          ref={hiddenDateRef}
+          type="date"
+          min={min}
+          max={max}
+          value={value || ''}
+          onClick={openCalendar}
+          onChange={(e) => {
+            if (e.target.value) {
+              setDisplayText(isoToDDMMYYYY(e.target.value));
+              if (onChange) onChange(e.target.value);
+            }
+          }}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-20 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+          aria-label="Open Calendar Picker"
+        />
+      </div>
     </div>
   );
 }
