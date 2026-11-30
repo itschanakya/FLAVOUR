@@ -102,6 +102,28 @@ export default function AppSettings() {
   const [searchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
 
+  const [isMobileView, setIsMobileView] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ncc_view_mode');
+      if (saved) return saved === 'mobile';
+      if (typeof document !== 'undefined' && document.documentElement.getAttribute('data-mobile-view') === 'true') {
+        return true;
+      }
+      if (typeof window !== 'undefined') return window.innerWidth < 768;
+    } catch (e) {}
+    return false;
+  });
+
+  useEffect(() => {
+    const handleViewModeChange = (e) => {
+      if (e?.detail && typeof e.detail.isMobileView === 'boolean') {
+        setIsMobileView(e.detail.isMobileView);
+      }
+    };
+    window.addEventListener('ncc-view-mode-change', handleViewModeChange);
+    return () => window.removeEventListener('ncc-view-mode-change', handleViewModeChange);
+  }, []);
+
   // Active Tab defaults based on role
   const [activeTab, setActiveTab] = useState(
     (requestedTab && !(role === 'INSTITUTION' && requestedTab === 'my-account'))
@@ -1247,23 +1269,23 @@ export default function AppSettings() {
   );
 
   return (
-    <div className="flex flex-col md:flex-row gap-6 min-h-[80vh]">
+    <div className={isMobileView ? 'flex flex-col gap-3 px-2.5 py-2.5' : 'flex flex-col md:flex-row gap-6 min-h-[80vh]'}>
       {/* Left Sidebar - App Manager */}
-      <div className="w-full md:w-64 shrink-0">
-        <div className="bg-white rounded-2xl border border-slate-200 p-4 sticky top-6 shadow-sm">
-          <div className="flex items-center gap-3 px-2 mb-6">
+      <div className={isMobileView ? 'w-full shrink-0' : 'w-full md:w-64 shrink-0'}>
+        <div className={`bg-white rounded-2xl border border-slate-200 shadow-sm ${isMobileView ? 'p-3' : 'p-4 sticky top-6'}`}>
+          <div className={`flex items-center gap-2.5 px-1 ${isMobileView ? 'mb-2.5' : 'px-2 mb-6 gap-3'}`}>
             <div className="p-2 bg-slate-100 text-slate-700 rounded-lg">
-              <Settings className="w-5 h-5" />
+              <Settings className={isMobileView ? 'w-4 h-4' : 'w-5 h-5'} />
             </div>
             <div>
-              <h2 className="font-bold text-slate-800">App Manager</h2>
+              <h2 className={`font-bold text-slate-800 ${isMobileView ? 'text-sm' : ''}`}>App Manager</h2>
               <span className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
                 {role === 'ADMIN' ? 'Admin Console' : role === 'UNIT' ? 'Unit Console' : 'Institution'}
               </span>
             </div>
           </div>
 
-          <div className="space-y-1">
+          <div className={isMobileView ? 'flex flex-wrap gap-1.5' : 'space-y-1'}>
             {/* 1. ADMIN TABS */}
             {role === 'ADMIN' && (
               <>
@@ -1386,17 +1408,17 @@ export default function AppSettings() {
               <>
                 <button
                   onClick={() => setActiveTab('institution-details')}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${activeTab === 'institution-details' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200' : 'text-slate-600 hover:bg-slate-50'}`}
+                  className={`${isMobileView ? 'flex-1 justify-center px-2.5 py-2 text-xs' : 'w-full px-3 py-2.5 text-sm'} flex items-center gap-2 rounded-xl font-semibold transition-colors cursor-pointer ${activeTab === 'institution-details' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200' : 'text-slate-600 hover:bg-slate-50 border border-transparent'}`}
                 >
-                  <School className="w-4 h-4 text-indigo-500" />
-                  Institution Details
+                  <School className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <span className="truncate">Institution Details</span>
                 </button>
                 <button
                   onClick={() => setActiveTab('schedule')}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${activeTab === 'schedule' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200' : 'text-slate-600 hover:bg-slate-50'}`}
+                  className={`${isMobileView ? 'flex-1 justify-center px-2.5 py-2 text-xs' : 'w-full px-3 py-2.5 text-sm'} flex items-center gap-2 rounded-xl font-semibold transition-colors cursor-pointer ${activeTab === 'schedule' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200' : 'text-slate-600 hover:bg-slate-50 border border-transparent'}`}
                 >
-                  <CalendarClock className="w-4 h-4 text-indigo-500" />
-                  Schedule of Refreshment
+                  <CalendarClock className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <span className="truncate">Schedule</span>
                 </button>
               </>
             )}
@@ -1418,12 +1440,12 @@ export default function AppSettings() {
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1">
+      <div className="flex-1 min-w-0">
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {/* Header */}
-          <div className={`px-6 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${activeTab === 'catalog' || activeTab === 'stock' ? 'py-3' : 'py-5'}`}>
-            <div>
-              <h1 className={`font-bold text-slate-800 ${activeTab === 'catalog' || activeTab === 'stock' ? 'text-lg' : 'text-xl'}`}>
+          <div className={`${isMobileView ? 'px-4 py-3.5' : 'px-6'} border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${!isMobileView ? (activeTab === 'catalog' || activeTab === 'stock' ? 'py-3' : 'py-5') : ''}`}>
+            <div className="min-w-0">
+              <h1 className={`font-bold text-slate-800 ${isMobileView ? 'text-base leading-snug' : (activeTab === 'catalog' || activeTab === 'stock' ? 'text-lg' : 'text-xl')}`}>
                 {activeTab === 'units' && 'Manage NCC Units (Battalions & Regiments)'}
                 {activeTab === 'unit-menus' && 'Dedicated Unit Refreshment Menu Charts (BOM)'}
                 {activeTab === 'catalog' && 'Refreshment Catalog & Standard Packet'}
@@ -1442,7 +1464,7 @@ export default function AppSettings() {
                 {activeTab === 'km-history' && 'Daily Run & KM Summary'}
                 {activeTab === 'data-backup' && 'Data Backup & System Reset'}
               </h1>
-              <p className={`text-slate-500 ${activeTab === 'catalog' || activeTab === 'stock' || activeTab === 'inventory' ? 'text-xs mt-0.5' : 'text-sm mt-1'}`}>
+              <p className={`text-slate-500 ${isMobileView ? 'text-xs mt-0.5 leading-snug' : (activeTab === 'catalog' || activeTab === 'stock' || activeTab === 'inventory' ? 'text-xs mt-0.5' : 'text-sm mt-1')}`}>
                 {activeTab === 'units' && 'Onboard NCC Units, issue Unit logins & manage jurisdiction scopes.'}
                 {activeTab === 'unit-menus' && 'Configure custom items composition for each NCC Unit (Admin only). Stock is automatically charged off upon physical delivery handover.'}
                 {(activeTab === 'catalog' || activeTab === 'inventory') && 'Configure catalog items, approved pricing, and item photos.'}
@@ -1453,8 +1475,8 @@ export default function AppSettings() {
                 {activeTab === 'auth-classes-quota' && 'Configure the year-wise maximum authorized classes for the institutions under this unit.'}
                 {activeTab === 'inst-credentials' && 'Manage User ID, Login Emails & Passwords for ANOs/Schools under this NCC Unit.'}
                 {activeTab === 'ano-notices' && 'Control the Balance Bill popup shown to ANOs of your Unit.'}
-                {activeTab === 'institution-details' && 'Update your official institution name, ANO/CTO incharge, contact phone, delivery PIN code, Google Maps GPS link, and complete address.'}
-                {activeTab === 'schedule' && 'Configure your weekly default days and times for automatic demand placements.'}
+                {activeTab === 'institution-details' && (isMobileView ? 'Update institution & delivery details.' : 'Update your official institution name, ANO/CTO incharge, contact phone, delivery PIN code, Google Maps GPS link, and complete address.')}
+                {activeTab === 'schedule' && (isMobileView ? 'Set weekly demand days & timings.' : 'Configure your weekly default days and times for automatic demand placements.')}
                 {activeTab === 'my-account' && 'Update your official login email address, username ID, or set a new password.'}
                 {activeTab === 'driver-account' && 'Configure your vehicle fleet specifications, maximum daily load capacity (packets), travel distance range, and view real-time payload metrics.'}
                 {activeTab === 'km-history' && 'Record and review daily starting and closing odometer readings for all fleet drivers.'}
@@ -2584,7 +2606,7 @@ export default function AppSettings() {
 
                 {/* 2.5 INSTITUTION: INSTITUTION DETAILS & PROFILE FORM */}
                 {activeTab === 'institution-details' && role === 'INSTITUTION' && (
-                  <form onSubmit={handleSaveInstitutionData} className="space-y-6 max-w-3xl">
+                  <form onSubmit={handleSaveInstitutionData} className={`${isMobileView ? 'space-y-2.5' : 'space-y-6'} max-w-3xl`}>
                     {saveSuccess && (
                       <div className="p-4 bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-200 flex items-center gap-3 text-sm font-semibold shadow-sm">
                         <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
@@ -2593,6 +2615,36 @@ export default function AppSettings() {
                     )}
 
                     {/* Quick Preview Card */}
+                    {isMobileView ? (
+                      <div className="bg-slate-50/90 rounded-2xl border border-slate-200 p-3 space-y-2 shadow-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="p-2 bg-blue-100 text-blue-700 rounded-xl shrink-0">
+                              <School className="w-4 h-4" />
+                            </div>
+                            <div className="text-[13px] font-black text-slate-900 leading-tight">
+                              {institutionData.institution_name || 'Institution Name'}
+                            </div>
+                          </div>
+                          {institutionData.pin_code && (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-mono font-bold text-[10px] border border-blue-200/80 whitespace-nowrap shrink-0">
+                              📍 {institutionData.pin_code}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-600 font-medium leading-snug">
+                          NCC Unit: <strong className="text-slate-800">{institutionData.unit_name || 'NCC Unit'}</strong> ({institutionData.ncc_group || 'Group B'})
+                        </div>
+                        {institutionData.ano_cto_name && (
+                          <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-bold text-slate-800 truncate">ANO: {institutionData.ano_cto_name}</span>
+                            {institutionData.ano_cto_contact && (
+                              <span className="font-mono text-slate-600 shrink-0">{institutionData.ano_cto_contact}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
                     <div className="bg-slate-50/80 rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-4 shadow-sm">
                       <div className="flex items-center gap-3">
                         <div className="p-2.5 bg-blue-100 text-blue-700 rounded-xl">
@@ -2623,12 +2675,13 @@ export default function AppSettings() {
                         </div>
                       )}
                     </div>
+                    )}
 
                     {/* Official Institution Details Form */}
-                    <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-5 shadow-sm">
+                    <div className={`bg-white rounded-2xl border border-slate-200 shadow-sm ${isMobileView ? 'p-3 space-y-2' : 'p-6 space-y-5'}`}>
                       {/* Institution Name */}
                       <div>
-                        <label className="block text-slate-800 text-sm font-semibold mb-1.5">
+                        <label className={`block text-slate-800 font-semibold ${isMobileView ? 'text-xs mb-1' : 'text-sm mb-1.5'}`}>
                           Institution Name
                         </label>
                         <input
@@ -2637,14 +2690,14 @@ export default function AppSettings() {
                           value={institutionData.institution_name}
                           onChange={(e) => setInstitutionData({ ...institutionData, institution_name: e.target.value })}
                           placeholder="e.g. St. Joseph University"
-                          className="w-full p-3 rounded-xl bg-white border border-slate-200 text-slate-900 text-sm focus:outline-none focus:border-blue-500 shadow-sm"
+                          className={`w-full rounded-xl bg-white border border-slate-200 text-slate-900 focus:outline-none focus:border-blue-500 shadow-sm ${isMobileView ? 'px-2.5 py-1.5 text-xs' : 'p-3 text-sm'}`}
                         />
                       </div>
 
-                      {/* ANO / CTO Name and Contact Phone (2-col grid) */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* ANO / CTO Name and Contact Phone (2-col grid on desktop, 1-col in mobile view) */}
+                      <div className={isMobileView ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-1 md:grid-cols-2 gap-4'}>
                         <div>
-                          <label className="block text-slate-800 text-sm font-semibold mb-1.5">
+                          <label className={`block text-slate-800 font-semibold ${isMobileView ? 'text-xs mb-1' : 'text-sm mb-1.5'}`}>
                             ANO / CTO Name
                           </label>
                           <input
@@ -2653,12 +2706,12 @@ export default function AppSettings() {
                             value={institutionData.ano_cto_name}
                             onChange={(e) => setInstitutionData({ ...institutionData, ano_cto_name: e.target.value })}
                             placeholder="Lt. Rajesh Kumar"
-                            className="w-full p-3 rounded-xl bg-white border border-slate-200 text-slate-900 text-sm focus:outline-none focus:border-blue-500 shadow-sm"
+                            className={`w-full rounded-xl bg-white border border-slate-200 text-slate-900 focus:outline-none focus:border-blue-500 shadow-sm ${isMobileView ? 'px-2.5 py-1.5 text-xs' : 'p-3 text-sm'}`}
                           />
                         </div>
 
                         <div>
-                          <label className="block text-slate-800 text-sm font-semibold mb-1.5">
+                          <label className={`block text-slate-800 font-semibold ${isMobileView ? 'text-xs mb-1' : 'text-sm mb-1.5'}`}>
                             Contact Phone
                           </label>
                           <input
@@ -2666,16 +2719,18 @@ export default function AppSettings() {
                             value={institutionData.ano_cto_contact}
                             onChange={(e) => setInstitutionData({ ...institutionData, ano_cto_contact: e.target.value })}
                             placeholder="+91 9876543210"
-                            className="w-full p-3 rounded-xl bg-white border border-slate-200 text-slate-900 text-sm focus:outline-none focus:border-blue-500 shadow-sm"
+                            className={`w-full rounded-xl bg-white border border-slate-200 text-slate-900 focus:outline-none focus:border-blue-500 shadow-sm ${isMobileView ? 'px-2.5 py-1.5 text-xs' : 'p-3 text-sm'}`}
                           />
                         </div>
                       </div>
 
                       {/* PIN Code * (6-digit area PIN for bill collection routing) */}
                       <div>
-                        <label className="block text-slate-800 text-sm font-semibold mb-1.5">
+                        <label className={`block text-slate-800 font-semibold ${isMobileView ? 'text-xs mb-1' : 'text-sm mb-1.5'}`}>
                           PIN Code <span className="text-rose-500">*</span>
-                          <span className="text-xs font-normal text-slate-400 ml-1.5">(6-digit area PIN for bill collection routing)</span>
+                          <span className="text-[11px] font-normal text-slate-400 ml-1">
+                            {isMobileView ? '(6-digit PIN)' : '(6-digit area PIN for bill collection routing)'}
+                          </span>
                         </label>
                         <input
                           type="text"
@@ -2685,7 +2740,7 @@ export default function AppSettings() {
                           value={institutionData.pin_code}
                           onChange={(e) => setInstitutionData({ ...institutionData, pin_code: e.target.value.replace(/\D/g, '').slice(0, 6) })}
                           placeholder="e.g. 560001"
-                          className="w-full p-3 rounded-xl bg-white border border-slate-200 text-slate-900 font-mono tracking-widest text-sm focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 shadow-sm"
+                          className={`w-full rounded-xl bg-white border border-slate-200 text-slate-900 font-mono tracking-widest focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 shadow-sm ${isMobileView ? 'px-2.5 py-1.5 text-xs' : 'p-3 text-sm'}`}
                         />
                         {institutionData.pin_code && institutionData.pin_code.length < 6 && (
                           <p className="text-[11px] text-amber-600 mt-1 font-semibold">PIN must be exactly 6 digits ({6 - institutionData.pin_code.length} more needed)</p>
@@ -2694,8 +2749,8 @@ export default function AppSettings() {
 
                       {/* Google Location (Map Link) */}
                       <div>
-                        <div className="flex items-center justify-between mb-1.5">
-                          <label className="block text-slate-800 text-sm font-semibold">
+                        <div className={`flex items-center justify-between ${isMobileView ? 'mb-1' : 'mb-1.5'}`}>
+                          <label className={`block text-slate-800 font-semibold ${isMobileView ? 'text-xs' : 'text-sm'}`}>
                             Google Location (Map Link)
                           </label>
                           {institutionData.google_location && (
@@ -2703,7 +2758,7 @@ export default function AppSettings() {
                               href={institutionData.google_location}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-xs text-blue-600 hover:text-blue-700 font-bold inline-flex items-center gap-1"
+                              className="text-[11px] text-blue-600 hover:text-blue-700 font-bold inline-flex items-center gap-1"
                             >
                               Open in Maps ↗
                             </a>
@@ -2714,66 +2769,72 @@ export default function AppSettings() {
                           value={institutionData.google_location}
                           onChange={(e) => setInstitutionData({ ...institutionData, google_location: e.target.value })}
                           placeholder="https://maps.google.com/..."
-                          className="w-full p-3 rounded-xl bg-white border border-slate-200 text-slate-900 text-sm focus:outline-none focus:border-blue-500 shadow-sm"
+                          className={`w-full rounded-xl bg-white border border-slate-200 text-slate-900 focus:outline-none focus:border-blue-500 shadow-sm ${isMobileView ? 'px-2.5 py-1.5 text-xs' : 'p-3 text-sm'}`}
                         />
                       </div>
 
                       {/* Complete Address */}
                       <div>
-                        <label className="block text-slate-800 text-sm font-semibold mb-1.5">
+                        <label className={`block text-slate-800 font-semibold ${isMobileView ? 'text-xs mb-1' : 'text-sm mb-1.5'}`}>
                           Complete Address
                         </label>
                         <textarea
-                          rows={3}
+                          rows={isMobileView ? 2 : 3}
                           value={institutionData.complete_address}
                           onChange={(e) => setInstitutionData({ ...institutionData, complete_address: e.target.value })}
                           placeholder="Enter full address of the institution"
-                          className="w-full p-3 rounded-xl bg-white border border-slate-200 text-slate-900 text-sm focus:outline-none focus:border-blue-500 shadow-sm resize-none"
+                          className={`w-full rounded-xl bg-white border border-slate-200 text-slate-900 focus:outline-none focus:border-blue-500 shadow-sm resize-none ${isMobileView ? 'px-2.5 py-1.5 text-xs' : 'p-3 text-sm'}`}
                         />
                       </div>
                     </div>
 
                     {/* Sanctioned Cadet Strengths - READ ONLY (Not Editable by Institution) */}
-                    <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4 shadow-sm">
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <Users className="w-5 h-5 text-indigo-600" />
-                            <h3 className="text-base font-bold text-slate-800">
-                              Sanctioned Cadet Strengths (Vacancy Quota)
+                    <div className={`bg-white rounded-2xl border border-slate-200 shadow-sm ${isMobileView ? 'p-3.5 space-y-3' : 'p-6 space-y-4'}`}>
+                      <div className={`flex border-b border-slate-100 pb-3 ${isMobileView ? 'flex-col gap-2' : 'items-center justify-between'}`}>
+                        <div className="min-w-0">
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <Users className="w-4 h-4 text-indigo-600 shrink-0" />
+                            <h3 className={`font-bold text-slate-800 ${isMobileView ? 'text-sm' : 'text-base'}`}>
+                              Sanctioned Cadet Strengths
                             </h3>
-                            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200">
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 whitespace-nowrap">
                               Assigned by Unit • View Only
                             </span>
                           </div>
                           <p className="text-xs text-slate-500 mt-0.5">Defines maximum allowable cadet headcount for refreshments</p>
                         </div>
-                        <div className="text-right">
-                          <span className="text-[10px] font-bold text-slate-400 block uppercase">Total Quota</span>
-                          <span className="text-lg font-extrabold text-emerald-600">
+                        <div className={isMobileView ? 'flex items-center justify-between bg-emerald-50/70 border border-emerald-100 rounded-xl px-3 py-1.5' : 'text-right shrink-0'}>
+                          <span className="text-[10px] font-bold text-slate-500 uppercase">Total Quota</span>
+                          <span className={`font-extrabold text-emerald-600 ${isMobileView ? 'text-sm' : 'text-lg block'}`}>
                             {(parseInt(institutionData.strength_1st_year) || 0) + (parseInt(institutionData.strength_2nd_year) || 0) + (parseInt(institutionData.strength_3rd_year) || 0)} Cadets
                           </span>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-100 text-center">
-                          <label className="block text-xs font-bold text-blue-800 uppercase tracking-wider mb-2">1st Year Strength</label>
-                          <div className="w-full p-2.5 rounded-lg bg-white border border-blue-200 text-center font-bold text-blue-700 text-lg shadow-sm select-none">
+                      <div className={isMobileView ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-1 md:grid-cols-3 gap-4'}>
+                        <div className={`rounded-xl bg-blue-50/50 border border-blue-100 text-center ${isMobileView ? 'p-2.5' : 'p-4'}`}>
+                          <label className={`block font-bold text-blue-800 uppercase tracking-wider ${isMobileView ? 'text-[10px] mb-1.5' : 'text-xs mb-2'}`}>
+                            {isMobileView ? '1st Yr' : '1st Year Strength'}
+                          </label>
+                          <div className={`w-full rounded-lg bg-white border border-blue-200 text-center font-bold text-blue-700 shadow-sm select-none ${isMobileView ? 'py-1.5 text-base' : 'p-2.5 text-lg'}`}>
                             {institutionData.strength_1st_year || 0}
                           </div>
                         </div>
 
-                        <div className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-100 text-center">
-                          <label className="block text-xs font-bold text-indigo-800 uppercase tracking-wider mb-2">2nd Year Strength</label>
-                          <div className="w-full p-2.5 rounded-lg bg-white border border-indigo-200 text-center font-bold text-indigo-700 text-lg shadow-sm select-none">
+                        <div className={`rounded-xl bg-indigo-50/50 border border-indigo-100 text-center ${isMobileView ? 'p-2.5' : 'p-4'}`}>
+                          <label className={`block font-bold text-indigo-800 uppercase tracking-wider ${isMobileView ? 'text-[10px] mb-1.5' : 'text-xs mb-2'}`}>
+                            {isMobileView ? '2nd Yr' : '2nd Year Strength'}
+                          </label>
+                          <div className={`w-full rounded-lg bg-white border border-indigo-200 text-center font-bold text-indigo-700 shadow-sm select-none ${isMobileView ? 'py-1.5 text-base' : 'p-2.5 text-lg'}`}>
                             {institutionData.strength_2nd_year || 0}
                           </div>
                         </div>
 
-                        <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-100 text-center">
-                          <label className="block text-xs font-bold text-purple-800 uppercase tracking-wider mb-2">3rd Year Strength</label>
-                          <div className="w-full p-2.5 rounded-lg bg-white border border-purple-200 text-center font-bold text-purple-700 text-lg shadow-sm select-none">
+                        <div className={`rounded-xl bg-purple-50/50 border border-purple-100 text-center ${isMobileView ? 'p-2.5' : 'p-4'}`}>
+                          <label className={`block font-bold text-purple-800 uppercase tracking-wider ${isMobileView ? 'text-[10px] mb-1.5' : 'text-xs mb-2'}`}>
+                            {isMobileView ? '3rd Yr' : '3rd Year Strength'}
+                          </label>
+                          <div className={`w-full rounded-lg bg-white border border-purple-200 text-center font-bold text-purple-700 shadow-sm select-none ${isMobileView ? 'py-1.5 text-base' : 'p-2.5 text-lg'}`}>
                             {institutionData.strength_3rd_year || 0}
                           </div>
                         </div>
@@ -2800,14 +2861,14 @@ export default function AppSettings() {
 
                 {/* 3. INSTITUTION: SCHEDULE OF REFRESHMENT */}
                 {activeTab === 'schedule' && role === 'INSTITUTION' && (
-                  <div className="space-y-8 max-w-2xl">
-                    <div className="bg-slate-50 rounded-2xl p-6 border border-slate-200">
-                      <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+                  <div className={`${isMobileView ? 'space-y-3.5' : 'space-y-8'} max-w-2xl`}>
+                    <div className={`bg-slate-50 rounded-2xl border border-slate-200 ${isMobileView ? 'p-3.5' : 'p-6'}`}>
+                      <h3 className={`font-bold text-slate-800 flex items-center gap-2 ${isMobileView ? 'text-sm mb-3' : 'mb-4'}`}>
                         <span className="bg-indigo-100 text-indigo-700 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold">1</span>
                         First Demand Configuration
                       </h3>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div className={isMobileView ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 md:grid-cols-2 gap-6'}>
                         <div>
                           <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">Day of Week</label>
                           <select
@@ -2830,13 +2891,13 @@ export default function AppSettings() {
                       </div>
                     </div>
 
-                    <div className="bg-slate-50 rounded-2xl p-6 border border-slate-200">
-                      <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+                    <div className={`bg-slate-50 rounded-2xl border border-slate-200 ${isMobileView ? 'p-3.5' : 'p-6'}`}>
+                      <h3 className={`font-bold text-slate-800 flex items-center gap-2 ${isMobileView ? 'text-sm mb-3' : 'mb-4'}`}>
                         <span className="bg-indigo-100 text-indigo-700 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold">2</span>
                         Second Demand Configuration
                       </h3>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div className={isMobileView ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 md:grid-cols-2 gap-6'}>
                         <div>
                           <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">Day of Week</label>
                           <select

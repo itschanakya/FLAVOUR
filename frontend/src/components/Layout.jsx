@@ -69,17 +69,37 @@ export default function Layout({ children }) {
     return false;
   });
 
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+
   // Listen to screen resize if user hasn't explicitly overridden view
   useEffect(() => {
     const handleResize = () => {
-      const saved = localStorage.getItem('ncc_view_mode');
-      if (!saved && typeof window !== 'undefined') {
-        setIsMobileView(window.innerWidth < 768);
+      if (typeof window !== 'undefined') {
+        setIsDesktopViewport(window.innerWidth >= 768);
+        const saved = localStorage.getItem('ncc_view_mode');
+        if (!saved) {
+          setIsMobileView(window.innerWidth < 768);
+        }
       }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      if (isMobileView) {
+        document.documentElement.setAttribute('data-mobile-view', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-mobile-view');
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ncc-view-mode-change', { detail: { isMobileView } }));
+    }
+  }, [isMobileView]);
 
   const toggleDeviceView = (targetMode) => {
     const toMobile = targetMode !== undefined ? targetMode : !isMobileView;
@@ -243,8 +263,6 @@ export default function Layout({ children }) {
     INSTITUTION: [
       { path: '/dashboard', label: 'Refreshment Demand', icon: ShoppingBag },
       { path: '/demand-history', label: 'Demand History', icon: History },
-      { path: '/summary', label: 'Weekly / Monthly Summary', icon: BarChart3 },
-      { path: '/school-summary', label: 'School Annual Summary', icon: Layers },
       { path: '/bills', label: 'Bill Submission', icon: Receipt }
     ],
     DELIVERY: [
@@ -276,9 +294,7 @@ export default function Layout({ children }) {
     INSTITUTION: [
       { path: '/dashboard', label: 'Demand', icon: ShoppingBag },
       { path: '/demand-history', label: 'History', icon: History },
-      { path: '/bills', label: 'Bills', icon: Receipt },
-      { path: '/summary', label: 'Summary', icon: BarChart3 },
-      { path: '/school-summary', label: 'Annual', icon: Layers }
+      { path: '/bills', label: 'Bills', icon: Receipt }
     ],
     DELIVERY: [
       { path: '/dashboard', label: 'My Route', icon: Truck },
@@ -548,28 +564,40 @@ export default function Layout({ children }) {
 
   const consoleMeta = getConsoleMeta();
 
+  const isPhoneFrame = isMobileView && isDesktopViewport;
+
   return (
     <div
-      style={!isMobileView && appZoom < 1 ? { minHeight: `${Math.ceil(100 / appZoom)}vh` } : undefined}
-      className={`flex flex-col print:block print:static print:!h-auto print:!overflow-visible print:!inset-auto bg-[#F8FAFC] text-slate-900 font-sans antialiased ${
-      isMobileView
-        ? 'fixed inset-0 h-[100dvh] w-full overflow-hidden'
-        : 'min-h-screen w-full'
-    }`}>
+      className={
+        isPhoneFrame
+          ? 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 print:static print:bg-white print:p-0'
+          : 'contents print:block'
+      }
+    >
+      <div
+        style={!isMobileView && appZoom < 1 ? { minHeight: `${Math.ceil(100 / appZoom)}vh` } : undefined}
+        className={`flex flex-col print:block print:static print:!h-auto print:!overflow-visible print:!inset-auto bg-[#F8FAFC] text-slate-900 font-sans antialiased ${
+          isPhoneFrame
+            ? 'relative w-[390px] max-w-[95vw] h-[844px] max-h-[92vh] rounded-[2rem] border-[5px] border-[#0f172a] shadow-[0_25px_70px_rgba(15,23,42,0.55)] overflow-hidden [transform:translateZ(0)]'
+            : isMobileView
+            ? 'fixed inset-0 h-[100dvh] w-full overflow-hidden'
+            : 'min-h-screen w-full'
+        }`}
+      >
       {/* Top Header - Unified Professional Military / Institutional Government Grade */}
       <header className="shrink-0 z-40 bg-white border-b border-slate-200/90 shadow-[0_1px_3px_rgba(0,0,0,0.04)] print:hidden max-w-full">
         {/* Tier 1: Identity, Console Details, Right-aligned Temp Demo & Account */}
-        <div className="w-full px-2.5 sm:px-4 lg:px-5 2xl:px-8 max-w-full">
-          <div className="min-h-[3.5rem] sm:min-h-[4rem] 2xl:min-h-[4.5rem] py-1.5 sm:py-2 flex items-center justify-between gap-2 2xl:gap-4 max-w-full">
+        <div className={`w-full max-w-full ${isMobileView ? 'px-2' : 'px-2.5 sm:px-4 lg:px-5 2xl:px-8'}`}>
+          <div className="min-h-[3.5rem] sm:min-h-[4rem] 2xl:min-h-[4.5rem] py-1.5 sm:py-2 flex items-center justify-between gap-1.5 sm:gap-2 2xl:gap-4 max-w-full">
 
             {/* Left: Emblem + System Title */}
-            <div className="flex items-center gap-2 2xl:gap-3 min-w-0 shrink-0">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 2xl:w-10 2xl:h-10 rounded-xl overflow-hidden border border-slate-200 shadow-xs shrink-0 flex items-center justify-center bg-[#0d5ea6] transition-transform hover:scale-105 duration-200">
+            <div className={`flex items-center 2xl:gap-3 min-w-0 ${isMobileView ? 'gap-1.5 flex-1' : 'gap-2 shrink-0'}`}>
+              <div className={`rounded-xl overflow-hidden border border-slate-200 shadow-xs shrink-0 flex items-center justify-center bg-[#0d5ea6] transition-transform hover:scale-105 duration-200 ${isMobileView ? 'w-7 h-7' : 'w-8 h-8 sm:w-9 sm:h-9 2xl:w-10 2xl:h-10'}`}>
                 <img src="/logo.png" alt="Flavour Base Logo" className="w-full h-full object-cover" />
               </div>
 
               <div className="flex flex-col min-w-0">
-                <h1 className="font-extrabold text-xs sm:text-[13px] 2xl:text-base tracking-tight text-slate-900 leading-none whitespace-nowrap">
+                <h1 className={`font-black text-slate-900 leading-none ${isMobileView ? 'text-[11px] tracking-tight' : 'text-xs sm:text-[13px] 2xl:text-base tracking-tight whitespace-nowrap'}`}>
                   NCC REFRESHMENT SYSTEM
                 </h1>
                 {role === 'UNIT' && (
@@ -646,16 +674,18 @@ export default function Layout({ children }) {
             )}
 
             {/* Right: Actions, AD Profile Menu & Device Toggle */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <div className={`flex items-center shrink-0 ${isMobileView ? 'gap-1' : 'gap-1.5 sm:gap-2.5'}`}>
               {/* Notification Bell */}
-              <NotificationBell />
+              <NotificationBell compact={isMobileView} />
 
               {/* AD Profile Avatar & Menu (Contains App Settings & Logout) */}
               <div className="relative" ref={userMenuRef}>
                 <button
                   type="button"
                   onClick={() => setUserMenuOpen(!userMenuOpen)}
-                  className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-extrabold text-xs flex items-center justify-center shadow-xs hover:shadow-md hover:from-blue-700 hover:to-indigo-700 transition-all cursor-pointer ring-2 ring-blue-500/20"
+                  className={`bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-extrabold flex items-center justify-center shadow-xs hover:shadow-md hover:from-blue-700 hover:to-indigo-700 transition-all cursor-pointer ring-2 ring-blue-500/20 ${
+                    isMobileView ? 'w-6 h-6 rounded-lg text-[10px]' : 'w-8 h-8 rounded-xl text-xs'
+                  }`}
                   title="Account & Settings"
                 >
                   {role === 'ADMIN' ? 'AD' : (role === 'UNIT' ? 'UN' : (role === 'INSTITUTION' ? 'IN' : 'AD'))}
@@ -690,30 +720,30 @@ export default function Layout({ children }) {
               </div>
 
               {/* PC / Mobile Icons Only on Right Corner */}
-              <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 shadow-xs" title="Device View">
+              <div className={`flex items-center bg-slate-100 p-0.5 border border-slate-200 shadow-xs ${isMobileView ? 'rounded-lg' : 'rounded-xl'}`} title="Device View">
                 <button
                   type="button"
                   onClick={() => toggleDeviceView(false)}
-                  className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                  className={`transition-all cursor-pointer ${isMobileView ? 'p-1 rounded-md' : 'p-1.5 rounded-lg'} ${
                     !isMobileView
                       ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
                       : 'text-slate-400 hover:text-slate-700'
                   }`}
                   title="Laptop / Desktop PC View"
                 >
-                  <Monitor className="w-3.5 h-3.5" />
+                  <Monitor className={isMobileView ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
                 </button>
                 <button
                   type="button"
                   onClick={() => toggleDeviceView(true)}
-                  className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                  className={`transition-all cursor-pointer ${isMobileView ? 'p-1 rounded-md' : 'p-1.5 rounded-lg'} ${
                     isMobileView
                       ? 'bg-white text-emerald-700 shadow-xs border border-slate-200'
                       : 'text-slate-400 hover:text-slate-700'
                   }`}
                   title="Mobile Phone View"
                 >
-                  <Smartphone className="w-3.5 h-3.5" />
+                  <Smartphone className={isMobileView ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
                 </button>
               </div>
             </div>
@@ -797,7 +827,9 @@ export default function Layout({ children }) {
       {/* Main Content Area - Full Width Fluid Canvas */}
       <main className={`flex-1 w-full bg-[#F8FAFC] print:block print:!overflow-visible print:!h-auto ${
         isMobileView
-          ? 'overflow-y-auto overflow-x-hidden pt-3 pb-6 px-3 sm:px-4'
+          ? role === 'INSTITUTION'
+            ? 'overflow-y-auto overflow-x-hidden p-0 bg-white'
+            : 'overflow-y-auto overflow-x-hidden pt-3 pb-6 px-3 sm:px-4'
           : 'py-5 px-4 sm:px-6 lg:px-8 xl:px-10'
       } print:p-0 print:m-0 print:bg-white print:overflow-visible`}>
         <div className="w-full space-y-6 print:space-y-0">
@@ -857,6 +889,7 @@ export default function Layout({ children }) {
           </nav>
         </div>
       )}
+      </div>
     </div>
   );
 }

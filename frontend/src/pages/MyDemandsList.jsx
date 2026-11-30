@@ -4,7 +4,7 @@ import { useSSE } from '../context/SSEContext';
 import { useNavigate } from 'react-router-dom';
 import StatusBadge from '../components/StatusBadge';
 import { getDocumentViewUrl, getDocumentImageUrl } from '../utils/documentViewer';
-import { FileText, FileCheck, Eye, Search, Calendar, MessageSquare, AlertCircle, CheckCircle, Truck, ClipboardList, Clock, MapPin, Ban } from 'lucide-react';
+import { FileText, FileCheck, Eye, Search, Calendar, MessageSquare, AlertCircle, CheckCircle, Truck, ClipboardList, Clock, MapPin, Ban, Pencil, Trash2 } from 'lucide-react';
 
 const formatDMY = (dateStr) => {
   if (!dateStr) return '-';
@@ -35,6 +35,27 @@ export default function MyDemandsList() {
   const [loading, setLoading] = useState(true);
   const [statusSlicer, setStatusSlicer] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isMobileView, setIsMobileView] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ncc_view_mode');
+      if (saved) return saved === 'mobile';
+      if (typeof document !== 'undefined' && document.documentElement.getAttribute('data-mobile-view') === 'true') {
+        return true;
+      }
+      if (typeof window !== 'undefined') return window.innerWidth < 768;
+    } catch (e) {}
+    return false;
+  });
+
+  useEffect(() => {
+    const handleViewModeChange = (e) => {
+      if (e?.detail && typeof e.detail.isMobileView === 'boolean') {
+        setIsMobileView(e.detail.isMobileView);
+      }
+    };
+    window.addEventListener('ncc-view-mode-change', handleViewModeChange);
+    return () => window.removeEventListener('ncc-view-mode-change', handleViewModeChange);
+  }, []);
 
   const fetchDemands = useCallback(async () => {
     try {
@@ -117,20 +138,20 @@ export default function MyDemandsList() {
   }
 
   return (
-    <div className="w-full space-y-6">
+    <div className={`w-full ${isMobileView ? 'space-y-2.5 px-2.5 py-2' : 'space-y-6'}`}>
       {/* TOP SLICER NAVIGATION */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200/80 pb-4">
+      <div className={`flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-200/80 ${isMobileView ? 'gap-2 pb-2.5' : 'gap-4 pb-4'}`}>
         {/* Status Slicer */}
-        <div className="flex items-center gap-1.5 overflow-x-auto p-1 bg-slate-100/90 border border-slate-200/90 rounded-2xl shadow-inner">
+        <div className={`flex items-center overflow-x-auto no-scrollbar bg-slate-100/90 border border-slate-200/90 shadow-inner ${isMobileView ? 'gap-1 p-1 rounded-xl' : 'gap-1.5 p-1 rounded-2xl'}`}>
           <button
             onClick={() => setStatusSlicer('ALL')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${statusSlicer === 'ALL'
+            className={`flex items-center gap-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${isMobileView ? 'px-2.5 py-1.5 text-[11px]' : 'px-4 py-2 text-xs gap-2'} ${statusSlicer === 'ALL'
               ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80 font-black'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
               }`}
           >
             <ClipboardList className="w-3.5 h-3.5 text-blue-600" />
-            <span>All Demands</span>
+            <span>{isMobileView ? 'All' : 'All Demands'}</span>
             <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-mono font-bold ${statusSlicer === 'ALL' ? 'bg-blue-50 text-blue-700' : 'bg-slate-200 text-slate-600'
               }`}>
               {countAll}
@@ -139,7 +160,7 @@ export default function MyDemandsList() {
 
           <button
             onClick={() => setStatusSlicer('ACCEPTED')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${statusSlicer === 'ACCEPTED'
+            className={`flex items-center gap-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${isMobileView ? 'px-2.5 py-1.5 text-[11px]' : 'px-4 py-2 text-xs gap-2'} ${statusSlicer === 'ACCEPTED'
               ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80 font-black'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
               }`}
@@ -154,7 +175,7 @@ export default function MyDemandsList() {
 
           <button
             onClick={() => setStatusSlicer('DELIVERED')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${statusSlicer === 'DELIVERED'
+            className={`flex items-center gap-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${isMobileView ? 'px-2.5 py-1.5 text-[11px]' : 'px-4 py-2 text-xs gap-2'} ${statusSlicer === 'DELIVERED'
               ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80 font-black'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
               }`}
@@ -169,13 +190,13 @@ export default function MyDemandsList() {
 
           <button
             onClick={() => setStatusSlicer('PENDING')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${statusSlicer === 'PENDING'
+            className={`flex items-center gap-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${isMobileView ? 'px-2.5 py-1.5 text-[11px]' : 'px-4 py-2 text-xs gap-2'} ${statusSlicer === 'PENDING'
               ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80 font-black'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
               }`}
           >
             <Clock className="w-3.5 h-3.5 text-amber-500" />
-            <span>Pending Review</span>
+            <span>{isMobileView ? 'Pending' : 'Pending Review'}</span>
             <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-mono font-bold ${statusSlicer === 'PENDING' ? 'bg-amber-50 text-amber-700' : 'bg-slate-200 text-slate-600'
               }`}>
               {countPending}
@@ -184,13 +205,13 @@ export default function MyDemandsList() {
 
           <button
             onClick={() => setStatusSlicer('REJECTED')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${statusSlicer === 'REJECTED'
+            className={`flex items-center gap-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${isMobileView ? 'px-2.5 py-1.5 text-[11px]' : 'px-4 py-2 text-xs gap-2'} ${statusSlicer === 'REJECTED'
               ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80 font-black'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
               }`}
           >
             <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
-            <span>Rejected / Cancelled</span>
+            <span>{isMobileView ? 'Rejected' : 'Rejected / Cancelled'}</span>
             <span className={`px-1.5 py-0.5 text-[10px] rounded-full font-mono font-bold ${statusSlicer === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-slate-200 text-slate-600'
               }`}>
               {countRejected}
@@ -200,35 +221,169 @@ export default function MyDemandsList() {
 
         {/* Search Slicer Input */}
         <div className="relative w-full lg:w-72">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             placeholder="Search ref, date, purpose..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white border border-slate-200 shadow-2xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder:text-slate-400"
+            className={`w-full pl-8 pr-3 text-xs rounded-xl bg-white border border-slate-200 shadow-2xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder:text-slate-400 ${isMobileView ? 'py-1.5' : 'py-2'}`}
           />
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-900 tracking-tight">My Placed Refreshment Demands</h2>
-          <p className="text-sm text-slate-500">Track status of demands placed by your institution</p>
+      {isMobileView ? (
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-black text-slate-900">Demand History</h2>
+          <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+            {filteredDemands.length} / {demands.length}
+          </span>
         </div>
-        <div className="text-xs text-slate-500 font-medium">
-          Showing {filteredDemands.length} of {demands.length} cadet refreshment requisition(s)
+      ) : (
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900 tracking-tight">My Placed Refreshment Demands</h2>
+              <p className="text-sm text-slate-500">Track status of demands placed by your institution</p>
+            </div>
+            <div className="text-xs text-slate-500 font-medium">
+              Showing {filteredDemands.length} of {demands.length} cadet refreshment requisition(s)
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-900 flex items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>
+              <strong>Cancellation & Track Record Policy:</strong> You can cancel any upcoming demand before dispatch using the <strong>Cancel</strong> button. Cancelled and Rejected demands remain in your track record with <strong>0 quantity and ₹0 amount</strong>.
+            </span>
+          </div>
+        </>
+      )}
+
+      {/* DEMANDS LIST (Mobile Cards vs Desktop Table) */}
+      {isMobileView ? (
+        <div className="space-y-2.5 pb-4">
+          {filteredDemands.length === 0 ? (
+            <div className="p-6 text-center text-xs font-bold text-slate-400 bg-white rounded-2xl border border-slate-200">
+              {demands.length === 0 ? 'No demands placed yet.' : 'No demands match the selected filter.'}
+            </div>
+          ) : (
+            filteredDemands.map((dem) => {
+              const isVoid = dem.status === 'REJECTED' || dem.status === 'CANCELLED';
+              const qty = ((dem.year1_qty || 0) + (dem.year2_qty || 0) + (dem.year3_qty || 0)) || dem.total_quantity || dem.total_packets || 0;
+              return (
+                <div
+                  key={dem.id}
+                  onClick={() => setSelectedDemand(dem)}
+                  className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs space-y-2 cursor-pointer hover:border-slate-300 transition-all"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono font-black text-xs text-blue-600">{dem.demand_number}</span>
+                      <span className="text-[11px] font-semibold text-slate-500 ml-2">{formatDMY(dem.demand_date)}</span>
+                    </div>
+                    <StatusBadge
+                      status={dem.status}
+                      deliveryStatus={dem.delivery_status}
+                      demand={dem}
+                      onClick={(e) => { e.stopPropagation(); setSelectedDemand(dem); }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-700">
+                      {isVoid ? '0 Pkts' : `${qty} Pkts`}
+                    </span>
+                    {isVoid ? (
+                      <span className="font-mono font-black text-rose-600">
+                        ₹0
+                        {dem.original_amount > 0 && (
+                          <span className="text-[10px] text-slate-400 line-through ml-1 font-normal">
+                            ₹{Number(dem.original_amount).toLocaleString('en-IN')}
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="font-mono font-black text-emerald-600">
+                        ₹{(dem.total_amount || 0).toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+
+                  {isVoid && dem.review_remarks && (
+                    <div className="text-[10px] font-medium text-rose-600 italic truncate">
+                      Reason: {dem.review_remarks}
+                    </div>
+                  )}
+
+                  <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1.5 flex-wrap" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {dem.delivery_receipt_url ? (
+                        <a
+                          href={getDocumentViewUrl(dem.delivery_receipt_url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          download
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                        >
+                          <FileText className="w-3 h-3" /> Receipt
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium bg-slate-100 text-slate-400 border border-slate-200">
+                          Receipt (Pending)
+                        </span>
+                      )}
+                      {dem.invoice_url ? (
+                        <a
+                          href={getDocumentViewUrl(dem.invoice_url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          download
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100"
+                        >
+                          <FileCheck className="w-3 h-3" /> Invoice
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium bg-slate-100 text-slate-400 border border-slate-200">
+                          Invoice (Pending)
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(dem.status === 'PENDING' || dem.status === 'SUBMITTED') && dem.delivery_status !== 'DELIVERED' && (
+                        <>
+                          <button
+                            onClick={() => navigate('/raise-demand', { state: { editDemand: dem } })}
+                            className="p-1.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer"
+                            title="Edit Demand"
+                            aria-label="Edit Demand"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleCancelDemand(dem)}
+                            className="p-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors cursor-pointer"
+                            title="Delete / Cancel Demand"
+                            aria-label="Delete Demand"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={() => setSelectedDemand(dem)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 text-[10px] font-black cursor-pointer"
+                      >
+                        VIEW
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
-      </div>
-
-      <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-900 flex items-center gap-2.5">
-        <AlertCircle className="w-4 h-4 text-indigo-600 shrink-0" />
-        <span>
-          <strong>Cancellation & Track Record Policy:</strong> You can cancel any upcoming demand before dispatch using the <strong>Cancel</strong> button. Cancelled and Rejected demands remain in your track record with <strong>0 quantity and ₹0 amount</strong>.
-        </span>
-      </div>
-
-      {/* DEMANDS TABLE */}
+      ) : (
       <div className="glass-panel rounded-2xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -367,10 +522,11 @@ export default function MyDemandsList() {
           </table>
         </div>
       </div>
+      )}
 
       {/* DETAIL MODAL */}
       {selectedDemand && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-sm">
           <div className="glass-panel w-full max-w-2xl rounded-2xl border border-slate-200 p-6 space-y-6 overflow-y-auto max-h-[90vh]">
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <div>

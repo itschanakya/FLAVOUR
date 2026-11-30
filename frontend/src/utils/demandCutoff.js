@@ -199,13 +199,37 @@ export function getCutoffInfoBanner(currentDate = new Date(), options = {}) {
   const currentFormatted = `${dayName}, ${curDay}/${curMonth}/${curYear} ${String(curHours).padStart(2, '0')}:${curMins} ${curAmPm} IST`;
   const earliestDate = getEarliestAllowedDateForANO(currentDate, options);
 
-  const badgeText = enabled ? `${cutoffDay} @ ${cutoffTime} Hrs` : 'Bypassed by Unit';
-  const defaultRuleText = `Demands for Mon–Sat must be placed on or before preceding ${cutoffDay} by ${cutoffTime} hrs. Instant / same-week demands are not accepted because Unit HQ office is closed.`;
+  const [eY, eM, eD] = earliestDate.split('-').map(Number);
+  const normCutoff = String(cutoffDay || 'Friday').trim().toLowerCase();
+  const cutoffDayIdx = DAY_NAME_TO_INDEX[normCutoff] !== undefined ? DAY_NAME_TO_INDEX[normCutoff] : 5;
+  let daysBeforeMonday = (1 - cutoffDayIdx + 7) % 7;
+  if (daysBeforeMonday === 0) daysBeforeMonday = 7;
+  const nextCutoffDateObj = new Date(eY, eM - 1, eD - daysBeforeMonday);
+  const nextCutoffDateFormatted = `${String(nextCutoffDateObj.getDate()).padStart(2, '0')}/${String(nextCutoffDateObj.getMonth() + 1).padStart(2, '0')}/${nextCutoffDateObj.getFullYear()}`;
+
+  const { hours: cHours, minutes: cMinutes } = parseTimeComponents(cutoffTime);
+  const nextCutoffISO = `${nextCutoffDateObj.getFullYear()}-${String(nextCutoffDateObj.getMonth() + 1).padStart(2, '0')}-${String(nextCutoffDateObj.getDate()).padStart(2, '0')}T${String(cHours).padStart(2, '0')}:${String(cMinutes).padStart(2, '0')}:00+05:30`;
+  const diffMs = Math.max(0, new Date(nextCutoffISO).getTime() - currentDate.getTime());
+  const totalSecs = Math.floor(diffMs / 1000);
+  const remDays = Math.floor(totalSecs / 86400);
+  const remHrs = Math.floor((totalSecs % 86400) / 3600);
+  const remMins = Math.floor((totalSecs % 3600) / 60);
+  const remSecs = totalSecs % 60;
+  const countdownText = enabled
+    ? `${remDays > 0 ? `${remDays}d ` : ''}${String(remHrs).padStart(2, '0')}h ${String(remMins).padStart(2, '0')}m ${String(remSecs).padStart(2, '0')}s`
+    : 'No Cut-off';
+  const isUrgent = Boolean(enabled && diffMs > 0 && diffMs < 6 * 3600 * 1000);
+
+  const badgeText = enabled ? `${nextCutoffDateFormatted} • ${cutoffDay} @ ${cutoffTime} Hrs` : 'Bypassed by Unit';
+  const defaultRuleText = `Place Mon–Sat demands before ${cutoffDay}, ${nextCutoffDateFormatted} by ${cutoffTime} hrs — Unit office is closed.`;
   const ruleText = notice && notice.trim() ? `${defaultRuleText} (Notice: ${notice.trim()})` : defaultRuleText;
 
   return {
     currentFormatted,
     earliestDate,
+    nextCutoffDateFormatted,
+    countdownText,
+    isUrgent,
     cutoffDay,
     cutoffTime,
     enabled,

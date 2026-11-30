@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSSE } from '../context/SSEContext';
 
-export default function NotificationBell() {
+export default function NotificationBell({ compact = false }) {
   const [notifications, setNotifications] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef(null);
@@ -150,22 +150,26 @@ export default function NotificationBell() {
     <div className="relative" ref={dropdownRef}>
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className={`relative p-2 rounded-full transition-all duration-300 ${
+        className={`relative rounded-full transition-all duration-300 ${compact ? 'p-1.5' : 'p-2'} ${
           unreadCount > 0 
             ? 'bg-gradient-to-tr from-amber-400 via-orange-500 to-rose-500 text-white shadow-lg shadow-orange-500/40 hover:shadow-orange-500/60 hover:scale-105'
             : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'
         }`}
       >
-        <Bell className={`w-5 h-5 sm:w-6 sm:h-6 ${unreadCount > 0 ? 'animate-ring drop-shadow-md' : ''}`} />
+        <Bell className={`${compact ? 'w-3.5 h-3.5' : 'w-5 h-5 sm:w-6 sm:h-6'} ${unreadCount > 0 ? 'animate-ring drop-shadow-md' : ''}`} />
         {unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 px-1.5 py-0.5 min-w-[1.25rem] h-5 bg-white text-rose-600 text-[10px] font-black rounded-full ring-2 ring-rose-500 flex items-center justify-center shadow-md animate-pulse">
+          <span className={`absolute bg-white text-rose-600 font-black rounded-full flex items-center justify-center shadow-md animate-pulse ${
+            compact
+              ? '-top-0.5 -right-0.5 px-1 min-w-[0.95rem] h-3.5 text-[8px] ring-1 ring-rose-500'
+              : '-top-1 -right-1 px-1.5 py-0.5 min-w-[1.25rem] h-5 text-[10px] ring-2 ring-rose-500'
+          }`}>
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-lg border border-slate-200 z-50">
+        <div className={`${compact ? 'fixed inset-x-3 top-14' : 'absolute right-0 mt-2 w-80'} bg-white rounded-xl shadow-lg border border-slate-200 z-50`}>
           <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50 rounded-t-xl">
             <h3 className="font-semibold text-slate-800">Notifications</h3>
             <div className="flex items-center gap-3">
