@@ -130,7 +130,8 @@ router.get('/demands', authenticateToken, authorizeRoles('ADMIN'), async (req, r
       LEFT JOIN institutions i ON d.institution_id = i.id
       JOIN units u ON d.unit_id = u.id
       WHERE d.is_deleted = 0
-        AND d.status IN ('READY_FOR_DISPATCH', 'DELIVERED', 'FULFILLED', 'REJECTED', 'CANCELLED')
+        AND d.status IN ('READY_FOR_DISPATCH', 'DELIVERED', 'FULFILLED')
+        AND COALESCE(d.delivery_status, 'PENDING') NOT IN ('REJECTED', 'CANCELLED')
     `;
 
     const params = [];
