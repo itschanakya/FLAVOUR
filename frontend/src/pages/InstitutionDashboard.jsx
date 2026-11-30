@@ -696,7 +696,7 @@ export default function InstitutionDashboard() {
         </div>
 
         {/* White Sheet Body */}
-        <div className="flex-1 bg-white px-3.5 pt-3 pb-6 space-y-3">
+        <div className="flex-1 bg-white px-3.5 pt-2.5 pb-16 space-y-2.5">
           {/* Amber Cut-Off Notice Banner */}
           <div className="p-2.5 rounded-xl bg-amber-50/95 border border-amber-200/90 text-xs text-amber-950 space-y-1.5">
             <div className="flex items-center justify-between gap-1 font-black">
