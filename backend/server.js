@@ -21,12 +21,44 @@ app.use(helmet({
   contentSecurityPolicy: false
 }));
 
-// Rate limiting disabled as not yet required for local testing/development
-// app.use('/api', apiLimiter);
-// app.use('/api/auth/login', loginLimiter);
+// Rate limiting to protect auth/OTP endpoints from brute-force and API from floods
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again shortly.' }
+});
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login/OTP attempts. Please wait 15 minutes and try again.' }
+});
+app.use('/api', apiLimiter);
+app.use('/api/auth/login', loginLimiter);
+app.use('/api/auth/forgot-password', loginLimiter);
 
-// Enable CORS & JSON Parsing
-app.use(cors({ origin: '*' }));
+// Enable CORS with explicit origin allowlist & JSON Parsing
+const allowedOrigins = new Set(
+  [
+    ...(process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean) : []),
+    process.env.RENDER_EXTERNAL_URL,
+    'http://localhost:3001',
+    'http://127.0.0.1:3001',
+    'http://localhost:5000',
+    'http://127.0.0.1:5000'
+  ].filter(Boolean)
+);
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
+  }
+}));
 app.use(express.json());
 
 // Serve uploads directory
